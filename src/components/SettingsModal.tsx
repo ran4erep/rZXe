@@ -425,6 +425,12 @@ const SettingsModalContent: React.FC<SettingsModalContentProps> = ({
                 ))}
               </div>
             </div>
+
+            <CustomCheckboxRow
+              label="Звук дисковода (TR-DOS)"
+              checked={settings.floppySoundEnabled}
+              onToggle={(next) => onChange({ floppySoundEnabled: next })}
+            />
           </CategorySection>
 
           <CategorySection

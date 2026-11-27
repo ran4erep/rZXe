@@ -152,8 +152,9 @@ interface SpectrumKeyboardProps {
 }
 
 const STICK_MAX_R = 46;
-const STICK_ANCHOR_START_R = 30;
-const STICK_LEASH_DRIFT_R = 42;
+const STICK_ANCHOR_START_R = 10;
+const STICK_LEASH_DRIFT_R = 20;
+const STICK_LEASH_START_R = 64;
 const TOUCHPAD_SENSITIVITY = 1.25;
 const EMPTY_KEYS: readonly string[] = [];
 
@@ -728,7 +729,8 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
         stickCenterRef.current.x,
         stickCenterRef.current.y,
         STICK_MAX_R,
-        STICK_LEASH_DRIFT_R
+        STICK_LEASH_DRIFT_R,
+        STICK_LEASH_START_R
       );
 
       if (stickKnobRef.current) {
@@ -1285,6 +1287,224 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
   );
 
   if (fullscreenOverlay) {
+    const renderTopRowSaveMenu = (alignLeftFlyout = false) =>
+      isEditingTopRow && saveMenuOpen ? (
+        <div
+          role="menu"
+          data-testid="top-row-save-menu"
+          aria-label="Применить раскладку"
+          className={`absolute ${
+            alignLeftFlyout ? 'right-full mr-1.5 top-0' : 'right-0 top-full mt-1.5'
+          } w-44 bg-[#1a1d24] border border-white/15 rounded-xl shadow-2xl p-1 z-50 space-y-0.5`}
+        >
+          <button
+            type="button"
+            role="menuitem"
+            onPointerDown={(e) => {
+              if (e.pointerType === 'mouse' && e.button !== 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              triggerHaptic(10);
+              handleApplyGlobal();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                handleApplyGlobal();
+              }
+            }}
+            className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-zinc-100 hover:bg-zinc-800 active:bg-zinc-700 transition-colors cursor-pointer"
+          >
+            Для всего
+          </button>
+          <button
+            type="button"
+            role="menuitem"
+            onPointerDown={(e) => {
+              if (e.pointerType === 'mouse' && e.button !== 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              triggerHaptic(10);
+              handleApplyForGame();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                handleApplyForGame();
+              }
+            }}
+            className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-zinc-100 hover:bg-zinc-800 active:bg-zinc-700 transition-colors cursor-pointer"
+          >
+            <span className="block">
+              {isReleaseScopedGameKey(normalizedGameKey)
+                ? 'Для этой версии'
+                : 'Для этой игры'}
+            </span>
+            {activeGameLabel && (
+              <span className="block text-[10px] text-zinc-400 truncate mt-0.5">
+                {activeGameLabel}
+              </span>
+            )}
+          </button>
+          <div className="my-0.5 border-t border-white/10" />
+          <button
+            type="button"
+            role="menuitem"
+            onPointerDown={(e) => {
+              if (e.pointerType === 'mouse' && e.button !== 0) return;
+              e.preventDefault();
+              e.stopPropagation();
+              triggerHaptic(8);
+              handleExitEditMode();
+            }}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' || e.key === ' ') {
+                e.preventDefault();
+                handleExitEditMode();
+              }
+            }}
+            className="w-full px-2.5 py-2 rounded-lg text-left text-xs font-medium text-zinc-400 hover:text-zinc-100 hover:bg-zinc-800 active:bg-zinc-700 transition-colors cursor-pointer"
+          >
+            Выйти
+          </button>
+        </div>
+      ) : null;
+
+    const fullscreenRightRail =
+      padMode === 'gamepad' || padMode === 'mouse' ? (
+        <div
+          data-testid="fullscreen-top-row-rail"
+          onPointerDown={(e) => e.stopPropagation()}
+          className="pointer-events-auto h-full w-10 sm:w-11 shrink-0 py-1.5 pr-1.5 pl-0.5 flex flex-col items-stretch justify-center gap-[2px]"
+        >
+          <div ref={gearMenuRef} className="relative shrink-0">
+            <button
+              type="button"
+              data-testid="top-row-edit-btn"
+              aria-label={
+                isEditingTopRow
+                  ? 'Сохранить раскладку бокового ряда'
+                  : 'Настроить боковой ряд кнопок'
+              }
+              aria-expanded={isEditingTopRow ? saveMenuOpen : undefined}
+              aria-pressed={isEditingTopRow}
+              onPointerDown={(e) => {
+                if (e.pointerType === 'mouse' && e.button !== 0) return;
+                e.preventDefault();
+                e.stopPropagation();
+                triggerHaptic(8);
+                handleGearPress();
+              }}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' || e.key === ' ') {
+                  e.preventDefault();
+                  handleGearPress();
+                }
+              }}
+              className={`zx-control-key h-6 sm:h-7 w-full rounded-[5px] border flex items-center justify-center transition-colors cursor-pointer ${
+                isEditingTopRow
+                  ? 'bg-white border-white text-zinc-950 shadow-[0_0_10px_rgba(255,255,255,0.45)]'
+                  : 'bg-[#1a1c22]/90 border-white/15 text-zinc-300 hover:text-white'
+              }`}
+            >
+              <Settings className="w-3.5 h-3.5" />
+            </button>
+            {renderTopRowSaveMenu(true)}
+          </div>
+
+          {displayedTopIds.map((keyId, slotIdx) => {
+            const spec = KEY_SPEC_BY_ID.get(keyId) ?? NUMBER_ROW[slotIdx];
+            const displayLabel = getSpectrumKeyDisplayLabel(spec, keyboardLayout);
+            const isActive = pressedIds.has(`TOP_${slotIdx}`);
+            const ariaLabel =
+              displayLabel !== spec.label ? `${displayLabel} (${spec.label})` : spec.label;
+
+            return (
+              <button
+                key={slotIdx}
+                type="button"
+                aria-label={ariaLabel}
+                data-pressed={isActive ? 'true' : 'false'}
+                aria-pressed={isActive}
+                onPointerDown={(e) => handleTopRowKeyDown(e, spec, slotIdx)}
+                onPointerUp={handleKeyUp}
+                onPointerCancel={handleKeyUp}
+                className={`zx-control-key relative overflow-hidden w-full flex-1 min-h-0 max-h-8 sm:max-h-9 rounded-[5px] border flex flex-col items-center justify-center transition-transform duration-75 cursor-pointer bg-[#1a1c22] ${
+                  isEditingTopRow
+                    ? 'border-white/95 text-white'
+                    : isActive
+                      ? 'border-zinc-200 text-white translate-y-[1px]'
+                      : spec.id === 'SYMBOL'
+                        ? 'border-red-900/70 text-red-200'
+                        : spec.id === 'CAPS'
+                          ? 'border-zinc-500/60 text-zinc-100'
+                          : 'border-white/15 text-zinc-100'
+                }`}
+              >
+                <img
+                  src={getControlAssetSrc(keycapRubberImg)}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  decoding="sync"
+                  referrerPolicy="no-referrer"
+                  className="pointer-events-none select-none absolute inset-0 w-full h-full object-fill scale-x-[1.28] scale-y-[1.31] opacity-95"
+                />
+                {spec.id === 'SYMBOL' && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 bg-red-950/40"
+                  />
+                )}
+                {isActive && !isEditingTopRow && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 bg-white/15"
+                  />
+                )}
+                {isEditingTopRow && (
+                  <span
+                    aria-hidden="true"
+                    className="pointer-events-none absolute inset-0 rounded-[5px] border-2 border-white bg-white/30 animate-keycap-edit-pulse"
+                  />
+                )}
+                {spec.subLabel ? (
+                  spec.id === 'SPACE' ? (
+                    <span className="relative z-10 text-[7.5px] sm:text-[8px] font-bold tracking-tighter leading-none zx-text-shadow">
+                      SPACE
+                    </span>
+                  ) : (
+                    <span className="relative z-10 flex flex-col items-center leading-none zx-text-shadow">
+                      <span className="text-[6.5px] font-bold tracking-tighter">
+                        {spec.id === 'SYMBOL' ? 'SYMB' : spec.label}
+                      </span>
+                      <span className="text-[5.5px] font-semibold tracking-tighter">
+                        {spec.subLabel}
+                      </span>
+                    </span>
+                  )
+                ) : spec.id === 'ENTER' ? (
+                  <span className="relative z-10 text-[7.5px] sm:text-[8px] font-bold tracking-tighter leading-none zx-text-shadow">
+                    ENTER
+                  </span>
+                ) : (
+                  <span className="relative z-10 flex items-center justify-center gap-0.5 leading-none zx-text-shadow">
+                    <span className="text-[10.5px] sm:text-[11.5px] font-bold">
+                      {displayLabel}
+                    </span>
+                    {spec.symbol && spec.id >= '0' && spec.id <= '9' && (
+                      <span className="text-[7.5px] sm:text-[8.5px] font-semibold text-[#ff6b6b] leading-none">
+                        {spec.symbol}
+                      </span>
+                    )}
+                  </span>
+                )}
+              </button>
+            );
+          })}
+        </div>
+      ) : null;
+
     return (
       <section
         ref={sectionRef}
@@ -1294,7 +1514,54 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
         onContextMenu={preventDefaultEvent}
         onDragStart={preventDefaultEvent}
       >
-        {padMode === 'qwerty' ? (
+        {pickingSlotIndex !== null && (padMode === 'gamepad' || padMode === 'mouse') ? (
+          <div
+            key="fs-top-row-key-picker"
+            data-testid="top-row-key-picker"
+            className="w-full max-w-[580px] mx-auto px-1.5 pb-1.5 pt-0.5 flex flex-col justify-end pointer-events-none"
+          >
+            <div className="w-full bg-[#14161b]/88 backdrop-blur-[3px] rounded-xl p-1.5 border border-white/15 flex flex-col gap-1 shadow-2xl pointer-events-auto">
+              <div className="flex items-center justify-between gap-2 px-1">
+                <span className="text-[11px] font-medium text-zinc-200 truncate">
+                  Кнопка {pickingSlotIndex + 1} («
+                  {(() => {
+                    const slotSpec = KEY_SPEC_BY_ID.get(draftTopRowIds[pickingSlotIndex]);
+                    return slotSpec ? getSpectrumKeyDisplayLabel(slotSpec, keyboardLayout) : '';
+                  })()}
+                  »): выберите клавишу
+                </span>
+                <button
+                  type="button"
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'mouse' && e.button !== 0) return;
+                    e.preventDefault();
+                    triggerHaptic(8);
+                    setPickingSlotIndex(null);
+                  }}
+                  className="h-6 px-2 rounded-md bg-zinc-800 hover:bg-zinc-700 text-[11px] font-medium text-zinc-200 cursor-pointer shrink-0"
+                >
+                  Отмена
+                </button>
+              </div>
+              {SPECTRUM_KEYS.map((row, rIdx) => (
+                <div key={rIdx} className="flex items-stretch gap-[2px] shrink-0">
+                  {row.map((spec) => (
+                    <SpectrumKeyCell
+                      key={spec.id}
+                      spec={spec}
+                      displayLabel={getSpectrumKeyDisplayLabel(spec, keyboardLayout)}
+                      isFirstRow={rIdx === 0}
+                      compactOverlay
+                      isActive={draftTopRowIds[pickingSlotIndex] === spec.id}
+                      onKeyDown={handlePickKeyDown}
+                      onKeyUp={handlePickKeyUp}
+                    />
+                  ))}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : padMode === 'qwerty' ? (
           <div
             key="fs-pad-qwerty"
             className="w-full max-w-[580px] mx-auto px-1.5 pb-1 pt-0.5 flex flex-col justify-end pointer-events-none"
@@ -1376,227 +1643,328 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
         ) : padMode === 'gamepad' ? (
           <div
             key="fs-pad-gamepad"
-            className="w-full h-full flex items-end justify-between px-3 pb-3 gap-3 pointer-events-none"
+            className="w-full h-full flex flex-row items-stretch pointer-events-none"
           >
-            <div className="pointer-events-auto">
-              {gamepadType === 'stick' ? (
-                <div
-                  key="fs-gamepad-stick-base"
-                  ref={stickBaseRef}
-                  data-testid="kempston-stick"
-                  data-stick-mask="0"
-                  onPointerDown={handleStickDown}
-                  onPointerMove={handleStickMove}
-                  onPointerUp={handleStickUp}
-                  onPointerCancel={handleStickUp}
-                  onLostPointerCapture={handleStickUp}
-                  className="zx-control-key relative w-36 h-36 sm:w-44 sm:h-44 rounded-full overflow-hidden bg-[#14161b]/85 border border-white/20 shadow-2xl flex items-center justify-center touch-none cursor-grab active:cursor-grabbing shrink-0"
-                >
-                  <img
-                    src={getControlAssetSrc(joystickBaseImg)}
-                    alt=""
-                    aria-hidden="true"
-                    draggable={false}
-                    loading="eager"
-                    decoding="sync"
-                    className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover scale-[1.24]"
-                  />
+            <div className="flex-1 min-w-0 h-full flex items-end justify-between pl-3 pr-2 pb-3 gap-3 pointer-events-none">
+              <div className="pointer-events-auto">
+                {gamepadType === 'stick' ? (
                   <div
-                    ref={stickKnobRef}
-                    className="pointer-events-none relative z-10 w-14 h-14 sm:w-16 sm:h-16 rounded-full overflow-hidden shadow-[0_8px_18px_rgba(0,0,0,0.85)] flex items-center justify-center will-change-transform"
+                    key="fs-gamepad-stick-base"
+                    ref={stickBaseRef}
+                    data-testid="kempston-stick"
+                    data-stick-mask="0"
+                    onPointerDown={handleStickDown}
+                    onPointerMove={handleStickMove}
+                    onPointerUp={handleStickUp}
+                    onPointerCancel={handleStickUp}
+                    onLostPointerCapture={handleStickUp}
+                    className="zx-control-key relative w-36 h-36 sm:w-44 sm:h-44 rounded-full overflow-hidden bg-[#14161b]/85 border border-white/20 shadow-2xl flex items-center justify-center touch-none cursor-grab active:cursor-grabbing shrink-0"
                   >
                     <img
-                      src={getControlAssetSrc(joystickKnobImg)}
+                      src={getControlAssetSrc(joystickBaseImg)}
                       alt=""
                       aria-hidden="true"
                       draggable={false}
                       loading="eager"
                       decoding="sync"
-                      className="pointer-events-none select-none w-full h-full object-cover scale-[1.47]"
+                      className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover scale-[1.24]"
                     />
-                  </div>
-                </div>
-              ) : (
-                (() => {
-                  const dpadR = (dpadMask & 0x01) !== 0;
-                  const dpadL = (dpadMask & 0x02) !== 0;
-                  const dpadD = (dpadMask & 0x04) !== 0;
-                  const dpadU = (dpadMask & 0x08) !== 0;
-                  const tiltX = (dpadU ? 9 : 0) - (dpadD ? 9 : 0);
-                  const tiltY = (dpadR ? 9 : 0) - (dpadL ? 9 : 0);
-                  return (
                     <div
-                      key="fs-gamepad-dpad-base"
-                      ref={dpadBaseRef}
-                      data-testid="kempston-dpad"
-                      data-dpad-mask={dpadMask}
-                      role="group"
-                      aria-label="Крестовина"
-                      onPointerDown={handleDpadDown}
-                      onPointerMove={handleDpadMove}
-                      onPointerUp={handleDpadUp}
-                      onPointerCancel={handleDpadUp}
-                      onLostPointerCapture={handleDpadUp}
-                      style={
-                        dpadMask !== 0
-                          ? { transform: `perspective(320px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(0.97)` }
-                          : undefined
-                      }
-                      className="zx-control-key relative w-36 h-36 sm:w-44 sm:h-44 rounded-full overflow-hidden bg-[#14161b]/85 border border-white/20 shadow-2xl touch-none cursor-pointer transition-transform duration-75 shrink-0"
+                      ref={stickKnobRef}
+                      className="pointer-events-none relative z-10 w-14 h-14 sm:w-16 sm:h-16 rounded-full overflow-hidden shadow-[0_8px_18px_rgba(0,0,0,0.85)] flex items-center justify-center will-change-transform"
                     >
                       <img
-                        src={getControlAssetSrc(gamepadDpadImg)}
+                        src={getControlAssetSrc(joystickKnobImg)}
                         alt=""
                         aria-hidden="true"
                         draggable={false}
                         loading="eager"
                         decoding="sync"
-                        className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover scale-[1.66]"
+                        className="pointer-events-none select-none w-full h-full object-cover scale-[1.47]"
                       />
                     </div>
-                  );
-                })()
-              )}
-            </div>
+                  </div>
+                ) : (
+                  (() => {
+                    const dpadR = (dpadMask & 0x01) !== 0;
+                    const dpadL = (dpadMask & 0x02) !== 0;
+                    const dpadD = (dpadMask & 0x04) !== 0;
+                    const dpadU = (dpadMask & 0x08) !== 0;
+                    const tiltX = (dpadU ? 9 : 0) - (dpadD ? 9 : 0);
+                    const tiltY = (dpadR ? 9 : 0) - (dpadL ? 9 : 0);
+                    return (
+                      <div
+                        key="fs-gamepad-dpad-base"
+                        ref={dpadBaseRef}
+                        data-testid="kempston-dpad"
+                        data-dpad-mask={dpadMask}
+                        role="group"
+                        aria-label="Крестовина"
+                        onPointerDown={handleDpadDown}
+                        onPointerMove={handleDpadMove}
+                        onPointerUp={handleDpadUp}
+                        onPointerCancel={handleDpadUp}
+                        onLostPointerCapture={handleDpadUp}
+                        style={
+                          dpadMask !== 0
+                            ? { transform: `perspective(320px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(0.97)` }
+                            : undefined
+                        }
+                        className="zx-control-key relative w-36 h-36 sm:w-44 sm:h-44 rounded-full overflow-hidden bg-[#14161b]/85 border border-white/20 shadow-2xl touch-none cursor-pointer transition-transform duration-75 shrink-0"
+                      >
+                        <img
+                          src={getControlAssetSrc(gamepadDpadImg)}
+                          alt=""
+                          aria-hidden="true"
+                          draggable={false}
+                          loading="eager"
+                          decoding="sync"
+                          className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover scale-[1.66]"
+                        />
+                        {dpadU && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute top-[15%] left-1/2 -translate-x-1/2 w-[23%] h-[25%] rounded-t-lg bg-white/20 border border-zinc-200/80 shadow-[0_0_8px_rgba(255,255,255,0.28)]"
+                          />
+                        )}
+                        {dpadD && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute bottom-[15%] left-1/2 -translate-x-1/2 w-[23%] h-[25%] rounded-b-lg bg-white/20 border border-zinc-200/80 shadow-[0_0_8px_rgba(255,255,255,0.28)]"
+                          />
+                        )}
+                        {dpadL && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute left-[15%] top-1/2 -translate-y-1/2 w-[25%] h-[23%] rounded-l-lg bg-white/20 border border-zinc-200/80 shadow-[0_0_8px_rgba(255,255,255,0.28)]"
+                          />
+                        )}
+                        {dpadR && (
+                          <span
+                            aria-hidden="true"
+                            className="pointer-events-none absolute right-[15%] top-1/2 -translate-y-1/2 w-[25%] h-[23%] rounded-r-lg bg-white/20 border border-zinc-200/80 shadow-[0_0_8px_rgba(255,255,255,0.28)]"
+                          />
+                        )}
+                      </div>
+                    );
+                  })()
+                )}
+              </div>
 
-            <div className="pointer-events-auto flex flex-col items-end gap-2">
-              <div className="flex gap-2">
+              <div className="pointer-events-auto flex flex-col items-end gap-2">
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    aria-label="ENTER"
+                    data-pressed={pressedIds.has('PAD_ENTER') ? 'true' : 'false'}
+                    aria-pressed={pressedIds.has('PAD_ENTER')}
+                    onPointerDown={handlePadEnterDown}
+                    onPointerUp={releaseVirtualButton}
+                    onPointerCancel={releaseVirtualButton}
+                    className={`zx-control-key relative overflow-hidden h-10 px-3.5 rounded-xl bg-[#1a1c22] border text-xs font-semibold transition-transform duration-75 cursor-pointer ${
+                      pressedIds.has('PAD_ENTER')
+                        ? 'translate-y-[1px] border-zinc-200 text-white'
+                        : 'border-white/15 text-zinc-100'
+                    }`}
+                  >
+                    <img
+                      src={getControlAssetSrc(keycapRubberImg)}
+                      alt=""
+                      aria-hidden="true"
+                      draggable={false}
+                      loading="eager"
+                      decoding="sync"
+                      className="pointer-events-none select-none absolute inset-0 w-full h-full object-fill scale-x-[1.28] scale-y-[1.31] opacity-95"
+                    />
+                    {pressedIds.has('PAD_ENTER') && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 bg-white/20"
+                      />
+                    )}
+                    <span className="relative z-10 zx-text-shadow">ENTER</span>
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="SPACE"
+                    data-pressed={pressedIds.has('PAD_SPACE') ? 'true' : 'false'}
+                    aria-pressed={pressedIds.has('PAD_SPACE')}
+                    onPointerDown={handlePadSpaceDown}
+                    onPointerUp={releaseVirtualButton}
+                    onPointerCancel={releaseVirtualButton}
+                    className={`zx-control-key relative overflow-hidden h-10 px-3.5 rounded-xl bg-[#1a1c22] border text-xs font-semibold transition-transform duration-75 cursor-pointer ${
+                      pressedIds.has('PAD_SPACE')
+                        ? 'translate-y-[1px] border-zinc-200 text-white'
+                        : 'border-white/15 text-zinc-100'
+                    }`}
+                  >
+                    <img
+                      src={getControlAssetSrc(keycapRubberImg)}
+                      alt=""
+                      aria-hidden="true"
+                      draggable={false}
+                      loading="eager"
+                      decoding="sync"
+                      referrerPolicy="no-referrer"
+                      className="pointer-events-none select-none absolute inset-0 w-full h-full object-fill scale-x-[1.28] scale-y-[1.31] opacity-95"
+                    />
+                    {pressedIds.has('PAD_SPACE') && (
+                      <span
+                        aria-hidden="true"
+                        className="pointer-events-none absolute inset-0 bg-white/20"
+                      />
+                    )}
+                    <span className="relative z-10 zx-text-shadow">SPACE</span>
+                  </button>
+                </div>
                 <button
                   type="button"
-                  aria-label="ENTER"
-                  data-pressed={pressedIds.has('PAD_ENTER') ? 'true' : 'false'}
-                  aria-pressed={pressedIds.has('PAD_ENTER')}
-                  onPointerDown={handlePadEnterDown}
+                  aria-label="FIRE"
+                  data-pressed={pressedIds.has('PAD_FIRE') ? 'true' : 'false'}
+                  aria-pressed={pressedIds.has('PAD_FIRE')}
+                  onPointerDown={handlePadFireDown}
                   onPointerUp={releaseVirtualButton}
                   onPointerCancel={releaseVirtualButton}
-                  className={`zx-control-key relative overflow-hidden h-9 px-3 rounded-xl bg-[#1a1c22] border text-xs font-semibold cursor-pointer ${
-                    pressedIds.has('PAD_ENTER') ? 'border-zinc-200 text-white' : 'border-white/20 text-zinc-100'
+                  className={`zx-control-key relative overflow-hidden w-28 h-[70px] sm:h-20 rounded-2xl bg-[#14161b] border text-sm font-bold text-white transition-transform duration-75 cursor-pointer ${
+                    pressedIds.has('PAD_FIRE')
+                      ? 'translate-y-[2px] scale-[0.95] border-red-200/90 ring-2 ring-red-400/75 shadow-[0_0_18px_rgba(239,68,68,0.65)]'
+                      : 'border-white/20 shadow-2xl'
                   }`}
                 >
-                  <span className="relative z-10 zx-text-shadow">ENTER</span>
+                  <img
+                    src={getControlAssetSrc(gamepadFireBtnImg)}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    loading="eager"
+                    decoding="sync"
+                    className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover scale-[1.64]"
+                  />
+                  {pressedIds.has('PAD_FIRE') && (
+                    <span
+                      aria-hidden="true"
+                      className="pointer-events-none absolute inset-0 bg-white/25"
+                    />
+                  )}
+                  <span className="relative z-10 tracking-wider zx-fire-shadow">FIRE</span>
                 </button>
                 <button
                   type="button"
-                  aria-label="SPACE"
-                  data-pressed={pressedIds.has('PAD_SPACE') ? 'true' : 'false'}
-                  aria-pressed={pressedIds.has('PAD_SPACE')}
-                  onPointerDown={handlePadSpaceDown}
-                  onPointerUp={releaseVirtualButton}
-                  onPointerCancel={releaseVirtualButton}
-                  className={`zx-control-key relative overflow-hidden h-9 px-3 rounded-xl bg-[#1a1c22] border text-xs font-semibold cursor-pointer ${
-                    pressedIds.has('PAD_SPACE') ? 'border-zinc-200 text-white' : 'border-white/20 text-zinc-100'
-                  }`}
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'mouse' && e.button !== 0) return;
+                    e.preventDefault();
+                    triggerHaptic(8);
+                    setGamepadType((t) => (t === 'stick' ? 'dpad' : 'stick'));
+                  }}
+                  aria-label={gamepadType === 'stick' ? 'Переключить на крестовину' : 'Переключить на стик'}
+                  className="zx-control-key h-7 px-2.5 rounded-md bg-zinc-800/90 border border-white/15 text-[11px] font-medium text-zinc-200 flex items-center gap-1.5 cursor-pointer"
                 >
-                  <span className="relative z-10 zx-text-shadow">SPACE</span>
+                  {gamepadType === 'stick' ? (
+                    <>
+                      <Grid2X2 className="w-3.5 h-3.5 text-zinc-400" />
+                      <span>Крестовина</span>
+                    </>
+                  ) : (
+                    <>
+                      <Joystick className="w-3.5 h-3.5 text-red-400" />
+                      <span>Стик</span>
+                    </>
+                  )}
                 </button>
               </div>
-              <button
-                type="button"
-                aria-label="FIRE"
-                data-pressed={pressedIds.has('PAD_FIRE') ? 'true' : 'false'}
-                aria-pressed={pressedIds.has('PAD_FIRE')}
-                onPointerDown={handlePadFireDown}
-                onPointerUp={releaseVirtualButton}
-                onPointerCancel={releaseVirtualButton}
-                className={`zx-control-key relative overflow-hidden w-28 h-[70px] sm:h-20 rounded-2xl bg-[#14161b] border text-sm font-bold text-white cursor-pointer ${
-                  pressedIds.has('PAD_FIRE')
-                    ? 'translate-y-[2px] scale-[0.95] border-red-200/90 ring-2 ring-red-400/75'
-                    : 'border-white/20 shadow-2xl'
-                }`}
-              >
-                <img
-                  src={getControlAssetSrc(gamepadFireBtnImg)}
-                  alt=""
-                  aria-hidden="true"
-                  draggable={false}
-                  loading="eager"
-                  decoding="sync"
-                  className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover scale-[1.64]"
-                />
-                <span className="relative z-10 tracking-wider zx-fire-shadow">FIRE</span>
-              </button>
-              <button
-                type="button"
-                onPointerDown={(e) => {
-                  if (e.pointerType === 'mouse' && e.button !== 0) return;
-                  e.preventDefault();
-                  triggerHaptic(8);
-                  setGamepadType((t) => (t === 'stick' ? 'dpad' : 'stick'));
-                }}
-                aria-label={gamepadType === 'stick' ? 'Переключить на крестовину' : 'Переключить на стик'}
-                className="zx-control-key h-7 px-2.5 rounded-md bg-zinc-800/90 border border-white/15 text-[11px] font-medium text-zinc-200 flex items-center gap-1.5 cursor-pointer"
-              >
-                {gamepadType === 'stick' ? (
-                  <>
-                    <Grid2X2 className="w-3.5 h-3.5 text-zinc-400" />
-                    <span>Крестовина</span>
-                  </>
-                ) : (
-                  <>
-                    <Joystick className="w-3.5 h-3.5 text-red-400" />
-                    <span>Стик</span>
-                  </>
-                )}
-              </button>
             </div>
+
+            {fullscreenRightRail}
           </div>
         ) : (
-          /* Fullscreen Borderless Mouse Overlay (left vertical split LMB/RMB + full-screen seamless trackpad) */
+          /* Fullscreen Borderless Mouse Overlay (left vertical full-height LMB/RMB + touchpad + vertical key rail right) */
           <div
             key="fs-pad-mouse"
-            className="w-full h-full flex flex-row pointer-events-none"
+            className="w-full h-full flex flex-row items-stretch pointer-events-none"
             aria-label="Сенсорный тачпад мыши"
           >
             <div
               data-testid="fullscreen-mouse-buttons"
-              className="w-12 sm:w-14 h-full shrink-0 flex flex-col gap-1.5 p-1.5 pointer-events-auto"
+              className="w-12 sm:w-14 h-full shrink-0 p-1.5 pointer-events-auto"
             >
-              <button
-                type="button"
-                aria-label="Левая кнопка мыши"
-                data-pressed={pressedIds.has('MOUSE_LEFT') ? 'true' : 'false'}
-                aria-pressed={pressedIds.has('MOUSE_LEFT')}
-                onPointerDown={handleMouseLeftDown}
-                onPointerUp={releaseVirtualButton}
-                onPointerCancel={releaseVirtualButton}
-                className={`zx-control-key relative overflow-hidden w-full flex-1 rounded-md border flex items-center justify-center text-xs font-bold tracking-wider cursor-pointer bg-[#1a1c22] ${
-                  pressedIds.has('MOUSE_LEFT') ? 'border-white text-white scale-95' : 'border-white/25 text-zinc-100'
-                }`}
-              >
-                <img
-                  src={getControlAssetSrc(mouseBtnRetroImg)}
-                  alt=""
-                  aria-hidden="true"
-                  draggable={false}
-                  loading="eager"
-                  decoding="sync"
-                  className="pointer-events-none select-none absolute inset-0 w-full h-full object-fill opacity-85"
-                />
-                <span className="relative z-10 zx-text-shadow">ЛКМ</span>
-              </button>
-              <button
-                type="button"
-                aria-label="Правая кнопка мыши"
-                data-pressed={pressedIds.has('MOUSE_RIGHT') ? 'true' : 'false'}
-                aria-pressed={pressedIds.has('MOUSE_RIGHT')}
-                onPointerDown={handleMouseRightDown}
-                onPointerUp={releaseVirtualButton}
-                onPointerCancel={releaseVirtualButton}
-                className={`zx-control-key relative overflow-hidden w-full flex-1 rounded-md border flex items-center justify-center text-xs font-bold tracking-wider cursor-pointer bg-[#1a1c22] ${
-                  pressedIds.has('MOUSE_RIGHT') ? 'border-white text-white scale-95' : 'border-white/25 text-zinc-100'
-                }`}
-              >
-                <img
-                  src={getControlAssetSrc(mouseBtnRetroImg)}
-                  alt=""
-                  aria-hidden="true"
-                  draggable={false}
-                  loading="eager"
-                  decoding="sync"
-                  className="pointer-events-none select-none absolute inset-0 w-full h-full object-fill opacity-85"
-                />
-                <span className="relative z-10 zx-text-shadow">ПКМ</span>
-              </button>
+              <div className="w-full h-full p-[3px] rounded-xl bg-[#08090c]/95 border border-white/10 shadow-[inset_0_2px_6px_rgba(0,0,0,0.95)] flex flex-col gap-[3px]">
+                <button
+                  type="button"
+                  aria-label="Левая кнопка мыши"
+                  data-pressed={pressedIds.has('MOUSE_LEFT') ? 'true' : 'false'}
+                  aria-pressed={pressedIds.has('MOUSE_LEFT')}
+                  onPointerDown={handleMouseLeftDown}
+                  onPointerUp={releaseVirtualButton}
+                  onPointerCancel={releaseVirtualButton}
+                  className={`zx-control-key relative overflow-hidden w-full flex-1 rounded-t-[9px] rounded-b-[4px] border flex items-center justify-center text-xs font-bold tracking-wider transition-transform duration-75 cursor-pointer bg-[#1a1c22] ${
+                    pressedIds.has('MOUSE_LEFT')
+                      ? 'scale-[0.97] border-black/85 text-zinc-300 shadow-[inset_0_6px_14px_rgba(0,0,0,0.94),inset_0_0_0_1px_rgba(0,0,0,0.7)]'
+                      : 'border-white/15 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(0,0,0,0.45),0_2px_4px_rgba(0,0,0,0.85)]'
+                  }`}
+                >
+                  <img
+                    src={getControlAssetSrc(mouseBtnRetroImg)}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    loading="eager"
+                    decoding="sync"
+                    referrerPolicy="no-referrer"
+                    className={`pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-[50%_62%] scale-[2.6] transition-[filter] duration-75 ${
+                      pressedIds.has('MOUSE_LEFT')
+                        ? 'brightness-[0.68] contrast-[1.08]'
+                        : 'opacity-95'
+                    }`}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-0 ${
+                      pressedIds.has('MOUSE_LEFT')
+                        ? 'bg-gradient-to-b from-black/55 via-black/30 to-black/15 shadow-[inset_0_4px_10px_rgba(0,0,0,0.85)]'
+                        : 'bg-gradient-to-b from-black/22 via-black/8 to-transparent'
+                    }`}
+                  />
+                  <span className="relative z-10 zx-text-shadow">ЛКМ</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="Правая кнопка мыши"
+                  data-pressed={pressedIds.has('MOUSE_RIGHT') ? 'true' : 'false'}
+                  aria-pressed={pressedIds.has('MOUSE_RIGHT')}
+                  onPointerDown={handleMouseRightDown}
+                  onPointerUp={releaseVirtualButton}
+                  onPointerCancel={releaseVirtualButton}
+                  className={`zx-control-key relative overflow-hidden w-full flex-1 rounded-t-[4px] rounded-b-[9px] border flex items-center justify-center text-xs font-bold tracking-wider transition-transform duration-75 cursor-pointer bg-[#1a1c22] ${
+                    pressedIds.has('MOUSE_RIGHT')
+                      ? 'scale-[0.97] border-black/85 text-zinc-300 shadow-[inset_0_6px_14px_rgba(0,0,0,0.94),inset_0_0_0_1px_rgba(0,0,0,0.7)]'
+                      : 'border-white/15 text-zinc-100 shadow-[inset_0_1px_0_rgba(255,255,255,0.10),inset_0_-1px_0_rgba(0,0,0,0.45),0_2px_4px_rgba(0,0,0,0.85)]'
+                  }`}
+                >
+                  <img
+                    src={getControlAssetSrc(mouseBtnRetroImg)}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    loading="eager"
+                    decoding="sync"
+                    referrerPolicy="no-referrer"
+                    className={`pointer-events-none select-none absolute inset-0 w-full h-full object-cover object-[50%_62%] scale-[2.6] transition-[filter] duration-75 ${
+                      pressedIds.has('MOUSE_RIGHT')
+                        ? 'brightness-[0.68] contrast-[1.08]'
+                        : 'opacity-95'
+                    }`}
+                  />
+                  <span
+                    aria-hidden="true"
+                    className={`pointer-events-none absolute inset-0 ${
+                      pressedIds.has('MOUSE_RIGHT')
+                        ? 'bg-gradient-to-b from-black/55 via-black/30 to-black/15 shadow-[inset_0_4px_10px_rgba(0,0,0,0.85)]'
+                        : 'bg-gradient-to-b from-black/22 via-black/8 to-transparent'
+                    }`}
+                  />
+                  <span className="relative z-10 zx-text-shadow">ПКМ</span>
+                </button>
+              </div>
             </div>
             <div
               ref={touchpadRef}
@@ -1607,8 +1975,9 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
               onPointerMove={handleTouchpadMove}
               onPointerUp={handleTouchpadUp}
               onPointerCancel={handleTouchpadUp}
-              className="pointer-events-auto relative flex-1 h-full overflow-hidden touch-none cursor-crosshair bg-transparent"
+              className="pointer-events-auto relative flex-1 min-w-0 h-full overflow-hidden touch-none cursor-crosshair bg-transparent"
             />
+            {fullscreenRightRail}
           </div>
         )}
       </section>

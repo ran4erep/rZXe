@@ -969,20 +969,21 @@ function mapPhysicalKey(code: string, key: string, shiftKey: boolean): PhysicalK
 
 const DEG_TO_RAD = Math.PI / 180;
 
-// Strict 8-way diagonal entry/exit slopes for minor/major axis ratio (tan of cardinal half-angle):
-// ±37 deg cardinal sector (74 deg total) on entry prevents curved thumb arcs from misfiring diagonals;
-// ±32 deg exit slope adds 5 deg angular hysteresis to eliminate chatter along sector edges.
-const STRICT_ENTER_SLOPE = Math.tan(37 * DEG_TO_RAD); // ~0.7536
-const STRICT_EXIT_SLOPE = Math.tan(32 * DEG_TO_RAD);  // ~0.6249
+// Equal-feel 8-way diagonal entry/exit slopes for minor/major axis ratio (tan of cardinal half-angle):
+// ±23 deg cardinal sector (46 deg) and 44 deg diagonal sector on entry so diagonal jumps (e.g. Right -> Up+Right)
+// engage smoothly without falling into a narrow window; ±17 deg exit slope provides 6 deg angular hysteresis
+// so curved thumb arcs keep the held horizontal/vertical axis stable while jumping.
+const DIAG_ENTER_SLOPE = Math.tan(23 * DEG_TO_RAD); // ~0.4245
+const DIAG_EXIT_SLOPE = Math.tan(17 * DEG_TO_RAD);  // ~0.3057
 
-export const STICK_DEADZONE_PX = 20;
-export const DPAD_DEADZONE_PX = 21;
+export const STICK_DEADZONE_PX = 14;
+export const DPAD_DEADZONE_PX = 14;
 
 /**
  * Compute 8-way direction bitmask matching Kempston bits:
  * bit 0 (1) = Right, bit 1 (2) = Left, bit 2 (4) = Down, bit 3 (8) = Up.
- * Zero-allocation with strict radial deadzone hysteresis and angular hysteresis
- * so curved thumb arcs do not trigger unwanted diagonals or sector jitter.
+ * Zero-allocation with radial deadzone hysteresis and angular hysteresis
+ * for crisp 8-way diagonal transitions without chatter.
  */
 export function computeDpadMask(
   dx: number,
@@ -990,7 +991,7 @@ export function computeDpadMask(
   deadzone = STICK_DEADZONE_PX,
   prevMask = 0
 ): number {
-  const effectiveDeadzone = prevMask === 0 ? deadzone : deadzone * 0.75;
+  const effectiveDeadzone = prevMask === 0 ? deadzone : deadzone * 0.72;
   if (dx * dx + dy * dy < effectiveDeadzone * effectiveDeadzone) {
     return 0;
   }
@@ -1001,7 +1002,7 @@ export function computeDpadMask(
   const vertBit = dy >= 0 ? 0x04 : 0x08;
 
   const isDiagPrev = (prevMask & 0x03) !== 0 && (prevMask & 0x0c) !== 0;
-  const slope = isDiagPrev ? STRICT_EXIT_SLOPE : STRICT_ENTER_SLOPE;
+  const slope = isDiagPrev ? DIAG_EXIT_SLOPE : DIAG_ENTER_SLOPE;
 
   if (ax >= ay) {
     return ay > ax * slope ? horizBit | vertBit : horizBit;
@@ -1023,8 +1024,8 @@ export function createStickTouchState(): StickTouchState {
 }
 
 /**
- * Anchors a touch inside the knob radius directly under the finger (eliminating touch-down drift)
- * while still allowing immediate directional taps when touching outside the center knob.
+ * Anchors a touch inside the small center knob radius directly under the finger
+ * while keeping outer directional taps immediate and aligned with the drawn pad.
  */
 export function initStickTouchState(
   out: StickTouchState,
@@ -1032,7 +1033,7 @@ export function initStickTouchState(
   clientY: number,
   baseCenterX: number,
   baseCenterY: number,
-  maxStartAnchorR = 30,
+  maxStartAnchorR = 10,
   maxStickR = 46
 ): void {
   const offX = clientX - baseCenterX;
@@ -1070,8 +1071,8 @@ export function initStickTouchState(
 }
 
 /**
- * Updates virtual stick delta and applies a bounded "leash" when dragged past maxStickR,
- * keeping instant reverse-direction turnaround regardless of how far the thumb traveled.
+ * Updates virtual stick delta and applies a bounded outer "leash" only past leashStartR,
+ * keeping the logical center aligned with the visual pad during cardinal-to-diagonal transitions.
  */
 export function stepStickTouchState(
   out: StickTouchState,
@@ -1080,15 +1081,16 @@ export function stepStickTouchState(
   baseCenterX: number,
   baseCenterY: number,
   maxStickR = 46,
-  maxAnchorDriftR = 42
+  maxAnchorDriftR = 20,
+  leashStartR = 64
 ): void {
   let dx = clientX - out.anchorX;
   let dy = clientY - out.anchorY;
   const distSq = dx * dx + dy * dy;
 
-  if (distSq > maxStickR * maxStickR) {
+  if (distSq > leashStartR * leashStartR) {
     const dist = Math.sqrt(distSq);
-    const excess = dist - maxStickR;
+    const excess = dist - leashStartR;
     let nextAnchorX = out.anchorX + (dx / dist) * excess;
     let nextAnchorY = out.anchorY + (dy / dist) * excess;
 

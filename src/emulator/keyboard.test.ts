@@ -5,6 +5,12 @@ import {
   SPECTRUM_RU_JCUKEN_MAP,
   KeyboardMatrix,
   getSpectrumKeyDisplayLabel,
+  computeDpadMask,
+  createStickTouchState,
+  initStickTouchState,
+  stepStickTouchState,
+  STICK_DEADZONE_PX,
+  DPAD_DEADZONE_PX,
 } from './keyboard';
 import { sanitizeEmulatorSettings } from './settingsStorage';
 
@@ -153,4 +159,52 @@ test('Shifted punctuation suppresses held PC Shift CAPS leakage and restores cle
   for (let i = 0; i < 8; i++) {
     assert.equal(matrix.rows[i], 0x1f);
   }
+});
+
+test('computeDpadMask provides responsive 44-deg diagonals with hysteresis from Right -> Up+Right', () => {
+  const RIGHT = 0x01;
+  const UP = 0x08;
+  const UP_RIGHT = UP | RIGHT;
+
+  // Cardinal Right with slight thumb tremor stays purely Right
+  assert.equal(computeDpadMask(50, -6, DPAD_DEADZONE_PX, 0), RIGHT);
+
+  // Pure Up centered horizontally stays purely Up
+  assert.equal(computeDpadMask(4, -50, DPAD_DEADZONE_PX, 0), UP);
+
+  // Sliding from Right into ~30 deg Up-Right triggers UP | RIGHT reliably
+  let mask = computeDpadMask(50, 0, DPAD_DEADZONE_PX, 0);
+  assert.equal(mask, RIGHT);
+  mask = computeDpadMask(46, -26, DPAD_DEADZONE_PX, mask);
+  assert.equal(mask, UP_RIGHT, '30 deg Up-Right must engage UP|RIGHT');
+
+  // Steep diagonal along a thumb arc (~55 deg and ~68 deg) preserves UP|RIGHT via hysteresis
+  mask = computeDpadMask(30, -45, DPAD_DEADZONE_PX, mask);
+  assert.equal(mask, UP_RIGHT, 'steep 56 deg arc must keep RIGHT engaged with UP');
+  mask = computeDpadMask(18, -50, DPAD_DEADZONE_PX, mask);
+  assert.equal(mask, UP_RIGHT, 'hysteresis keeps UP|RIGHT until genuinely near vertical axis');
+
+  // Centered directly above switches cleanly to pure UP
+  mask = computeDpadMask(5, -52, DPAD_DEADZONE_PX, mask);
+  assert.equal(mask, UP);
+});
+
+test('Virtual stick Right hold + diagonal Up-Right jump stays UP|RIGHT even after outer drag', () => {
+  const RIGHT = 0x01;
+  const UP = 0x08;
+  const UP_RIGHT = UP | RIGHT;
+  const cx = 100;
+  const cy = 200;
+  const st = createStickTouchState();
+
+  // Touch near center, drag far right onto pad edge (and slightly past) to run right
+  initStickTouchState(st, cx + 4, cy, cx, cy, 10, 46);
+  stepStickTouchState(st, cx + 80, cy, cx, cy, 46, 20, 64);
+  let mask = computeDpadMask(st.dx, st.dy, STICK_DEADZONE_PX, 0);
+  assert.equal(mask, RIGHT);
+
+  // Sweep diagonally up-right on the visual pad (e.g. +38, -42 from base center) to jump right
+  stepStickTouchState(st, cx + 38, cy - 42, cx, cy, 46, 20, 64);
+  mask = computeDpadMask(st.dx, st.dy, STICK_DEADZONE_PX, mask);
+  assert.equal(mask, UP_RIGHT, 'sliding up-right after holding right must register UP|RIGHT, not pure UP');
 });

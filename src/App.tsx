@@ -424,6 +424,9 @@ export default function App() {
     speccy.keyboard.setJoystickMode(settings.joystickMode);
     beeper.setVolume(settings.volume);
     beeper.setMuted(!settings.soundEnabled || paused || anyModalOpen, !settings.soundEnabled);
+    if (!settings.floppySoundEnabled) {
+      beeper.stopFloppyAudio();
+    }
     if (paused || anyModalOpen) {
       speccy.keyboard.releaseAllPhysical();
       if (gamepadSinkRef.current) {
@@ -568,6 +571,21 @@ export default function App() {
       if (diskMask !== 0) {
         speccy.bdi.readActivityMask = 0;
         triggerDriveActivity(diskMask);
+      }
+
+      const soundSteps = speccy.bdi.soundStepCount;
+      const soundEvents = speccy.bdi.soundEventMask;
+      if (soundSteps !== 0 || soundEvents !== 0) {
+        const lastTrack = speccy.bdi.soundLastTrack;
+        speccy.bdi.soundStepCount = 0;
+        speccy.bdi.soundEventMask = 0;
+        if (
+          settingsRef.current.soundEnabled &&
+          settingsRef.current.floppySoundEnabled &&
+          !speccy.tapePlayer.active
+        ) {
+          beeper.triggerFloppyActivity(soundSteps, soundEvents, lastTrack);
+        }
       }
 
       const writeMask = speccy.bdi.writeDirtyMask;

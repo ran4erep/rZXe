@@ -3,6 +3,8 @@
 
 import { TSTATES_PER_FRAME } from './spectrum';
 import { AY8910, StereoMode } from './ay8910';
+import { FloppyAudioEngine } from './floppyAudio';
+import { FLOPPY_AUDIO_ASSETS } from './floppyAudioAssets';
 
 const RING_SIZE = 32768; // Power of 2; ~680ms at 48kHz, supports up to 192kHz DACs without stalls
 const MAX_FRAME_SAMPLES = 4096;
@@ -541,6 +543,7 @@ export class SpectrumBeeper {
   private blockedFrames = 0;
   private suspendTimer: number | null = null;
   private unlockListenersArmed = false;
+  private floppyAudio = new FloppyAudioEngine(FLOPPY_AUDIO_ASSETS);
 
   // Legacy ScriptProcessorNode fallback state (used only if AudioWorklet is unavailable)
   private procNode: ScriptProcessorNode | null = null;
@@ -621,6 +624,7 @@ export class SpectrumBeeper {
   private teardownGraph(): void {
     this.clearSuspendTimer();
     this.disarmUnlockListeners();
+    this.floppyAudio.destroy();
     this.workletLoading = false;
     this.workletReady = false;
     if (this.workletNode) {
@@ -855,6 +859,10 @@ export class SpectrumBeeper {
       this.initFallbackScriptProcessor(ctx, gain);
     }
 
+    if (!this.muted) {
+      this.floppyAudio.preload(ctx, gain);
+    }
+
     if (ctx.state !== 'running') {
       void ctx.resume().catch(() => {});
       if (!this.muted) {
@@ -869,6 +877,7 @@ export class SpectrumBeeper {
 
     if (muted) {
       this.active = false;
+      this.floppyAudio.stop();
       this.disarmUnlockListeners();
       this.readPtr = 0;
       this.writePtr = 0;
@@ -1160,6 +1169,17 @@ export class SpectrumBeeper {
         this.writePtr = (this.writePtr + 1) & (RING_SIZE - 1);
       }
     }
+  }
+
+  public triggerFloppyActivity(stepCount: number, eventMask: number, track: number): void {
+    if (!this.active || this.muted || !this.ctx || this.ctx.state !== 'running' || !this.gainNode) {
+      return;
+    }
+    this.floppyAudio.trigger(this.ctx, this.gainNode, stepCount, eventMask, track);
+  }
+
+  public stopFloppyAudio(): void {
+    this.floppyAudio.stop();
   }
 
   public destroy(): void {

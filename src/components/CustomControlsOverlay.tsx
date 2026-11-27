@@ -19,6 +19,7 @@ import {
   TargetHoldManager,
 } from '../emulator/customProfiles';
 import { triggerHaptic } from '../emulator/haptics';
+import { computeDpadMask } from '../emulator/keyboard';
 import { useSuppressBrowserTouchHold } from '../hooks/useSuppressBrowserTouchHold';
 import { CustomSelection } from './CustomEditToolbar';
 import { getControlAssetSrc } from './SpectrumKeyboard';
@@ -112,12 +113,6 @@ export const CustomControlsOverlay: React.FC<CustomControlsOverlayProps> = React
 
     const holdManagerRef = useRef<TargetHoldManager>(new TargetHoldManager());
     const [pressedButtons, setPressedButtons] = useState<Record<string, boolean>>({});
-    const [stickActiveDirs, setStickActiveDirs] = useState({
-      up: false,
-      down: false,
-      left: false,
-      right: false,
-    });
 
     // Background borderless Kempston mouse trackpad state (zero-render during drag)
     const bgMouseGlowRef = useRef<HTMLDivElement | null>(null);
@@ -146,7 +141,7 @@ export const CustomControlsOverlay: React.FC<CustomControlsOverlayProps> = React
       width: number;
       maxTravel: number;
     } | null>(null);
-    const prevStickDirKey = useRef('0000');
+    const prevStickMaskRef = useRef(0);
     const stickRef = useRef<CustomStickConfig | null>(profile.stick);
     stickRef.current = profile.stick;
 
@@ -175,7 +170,7 @@ export const CustomControlsOverlay: React.FC<CustomControlsOverlayProps> = React
       bgRectRef.current = null;
       stickPointerId.current = null;
       stickRectRef.current = null;
-      prevStickDirKey.current = '0000';
+      prevStickMaskRef.current = 0;
       btnPointerIdsRef.current = {};
       if (bgMouseGlowRef.current) bgMouseGlowRef.current.style.opacity = '0';
       if (stickKnobRef.current) stickKnobRef.current.style.transform = 'translate3d(0px, 0px, 0)';
@@ -188,11 +183,6 @@ export const CustomControlsOverlay: React.FC<CustomControlsOverlayProps> = React
         });
       }
       setPressedButtons((prev) => (Object.keys(prev).length > 0 ? {} : prev));
-      setStickActiveDirs((prev) =>
-        prev.up || prev.down || prev.left || prev.right
-          ? { up: false, down: false, left: false, right: false }
-          : prev
-      );
     }, [onJoystickChange, onKeyEvent, onMouseButton]);
 
     // Track surface dimensions via ResizeObserver (fires only on layout resize, zero game-loop CPU)
@@ -424,25 +414,17 @@ export const CustomControlsOverlay: React.FC<CustomControlsOverlayProps> = React
         stickKnobRef.current.style.transform = `translate3d(${kx.toFixed(1)}px, ${ky.toFixed(1)}px, 0)`;
       }
 
-      const deadzone = Math.max(6, maxTravel * 0.28);
-      let up = false;
-      let down = false;
-      let left = false;
-      let right = false;
-      if (dist >= deadzone && dist > 0) {
-        const nx = dx / dist;
-        const ny = dy / dist;
-        // cos(67.5deg) = 0.38268 -> classic 8-way sector split
-        right = nx > 0.3827;
-        left = nx < -0.3827;
-        down = ny > 0.3827;
-        up = ny < -0.3827;
-      }
+      const deadzone = Math.max(8, maxTravel * 0.24);
+      const mask = computeDpadMask(dx, dy, deadzone, prevStickMaskRef.current);
 
-      const dirKey = `${up ? '1' : '0'}${down ? '1' : '0'}${left ? '1' : '0'}${right ? '1' : '0'}`;
-      if (dirKey !== prevStickDirKey.current) {
-        prevStickDirKey.current = dirKey;
-        if (dirKey !== '0000') triggerHaptic(8);
+      if (mask !== prevStickMaskRef.current) {
+        prevStickMaskRef.current = mask;
+        if (mask !== 0) triggerHaptic(8);
+
+        const right = (mask & 0x01) !== 0;
+        const left = (mask & 0x02) !== 0;
+        const down = (mask & 0x04) !== 0;
+        const up = (mask & 0x08) !== 0;
 
         const nextTargets: SingleControlTarget[] = [];
         const seenKeys = new Set<string>();
@@ -469,7 +451,6 @@ export const CustomControlsOverlay: React.FC<CustomControlsOverlayProps> = React
           onJoystickChange,
           onMouseButton,
         });
-        setStickActiveDirs({ up, down, left, right });
       }
     };
 
@@ -512,14 +493,12 @@ export const CustomControlsOverlay: React.FC<CustomControlsOverlayProps> = React
       e.stopPropagation();
       stickPointerId.current = null;
       stickRectRef.current = null;
-      prevStickDirKey.current = '0000';
+      prevStickMaskRef.current = 0;
       if (stickKnobRef.current) {
         stickKnobRef.current.style.transform = 'translate3d(0px, 0px, 0)';
       }
-      const cleared = { up: false, down: false, left: false, right: false };
       const actions = holdManagerRef.current.setSource('stick', []);
       dispatchTargetActions(actions, { onKeyEvent, onJoystickChange, onMouseButton });
-      setStickActiveDirs(cleared);
     };
 
     // ---------------- Edit-Mode Zero-Render Dragging ----------------

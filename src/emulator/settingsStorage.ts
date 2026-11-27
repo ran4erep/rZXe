@@ -20,6 +20,7 @@ export interface EmulatorSettings {
   keyboardLayout: KeyboardLayout;
   joystickMode: JoystickMode;
   fastTapeLoad: boolean;
+  floppySoundEnabled: boolean;
 }
 
 export const DEFAULT_EMULATOR_SETTINGS: EmulatorSettings = {
@@ -35,6 +36,7 @@ export const DEFAULT_EMULATOR_SETTINGS: EmulatorSettings = {
   keyboardLayout: 'en',
   joystickMode: 'kempston',
   fastTapeLoad: true,
+  floppySoundEnabled: true,
 };
 
 const SETTINGS_STORAGE_KEY = 'zx_emulator_settings_v1';
@@ -116,6 +118,11 @@ export function sanitizeEmulatorSettings(raw: unknown): EmulatorSettings {
       ? obj.fastTapeLoad
       : DEFAULT_EMULATOR_SETTINGS.fastTapeLoad;
 
+  const floppySoundEnabled =
+    typeof obj.floppySoundEnabled === 'boolean'
+      ? obj.floppySoundEnabled
+      : DEFAULT_EMULATOR_SETTINGS.floppySoundEnabled;
+
   return {
     soundEnabled,
     volume,
@@ -129,6 +136,7 @@ export function sanitizeEmulatorSettings(raw: unknown): EmulatorSettings {
     keyboardLayout,
     joystickMode,
     fastTapeLoad,
+    floppySoundEnabled,
   };
 }
 

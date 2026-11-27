@@ -239,6 +239,10 @@ export class BetaDisk128 {
   public readActivityMask = 0;
   // Bitmask of drives that received actual sector write data since last persistence flush
   public writeDirtyMask = 0;
+  // Zero-allocation audio telemetry consumed once per frame by FloppyAudioEngine
+  public soundEventMask = 0;
+  public soundStepCount = 0;
+  public soundLastTrack = 0;
 
   public reset(): void {
     this.status = 0x00;
@@ -250,6 +254,8 @@ export class BetaDisk128 {
     this.drq = false;
     this.intrq = false;
     this.busy = false;
+    this.soundEventMask = 0;
+    this.soundStepCount = 0;
   }
 
   public insertDisk(driveIdx: number, trdBytes: Uint8Array, customImage?: CustomDiskImage): void {
@@ -273,6 +279,8 @@ export class BetaDisk128 {
       this.busy = false;
       this.drq = false;
       this.activeCustomSector = null;
+      this.soundEventMask = 0;
+      this.soundStepCount = 0;
     }
   }
 
@@ -336,6 +344,7 @@ export class BetaDisk128 {
         const disk = this.currentDisk();
         if (this.mode === 'read' && disk && this.drq) {
           this.readActivityMask |= 1 << (this.drive & 0x03);
+          this.soundEventMask |= 1;
           const customSec = this.activeCustomSector;
           if (customSec) {
             this.dataReg = this.bufOffset < customSec.data.length ? customSec.data[this.bufOffset] : 0;
@@ -357,6 +366,7 @@ export class BetaDisk128 {
           }
         } else if (this.mode === 'read_addr' && this.drq) {
           this.readActivityMask |= 1 << (this.drive & 0x03);
+          this.soundEventMask |= 1;
           this.dataReg = this.readAddrBuf[this.bufOffset++];
           if (this.bufOffset >= 6) {
             this.mode = 'idle';
@@ -399,6 +409,7 @@ export class BetaDisk128 {
         if (this.mode === 'write' && disk && this.drq) {
           this.readActivityMask |= 1 << (this.drive & 0x03);
           this.writeDirtyMask |= 1 << (this.drive & 0x03);
+          this.soundEventMask |= 2;
           const customSec = this.activeCustomSector;
           if (customSec && this.bufOffset < customSec.data.length) {
             customSec.data[this.bufOffset] = this.dataReg;
@@ -457,6 +468,8 @@ export class BetaDisk128 {
     this.drq = true;
     this.intrq = false;
     this.readActivityMask |= 1 << (this.drive & 0x03);
+    this.soundEventMask |= 1;
+    this.soundLastTrack = cyl;
   }
 
   private startSectorWrite(): void {
@@ -476,6 +489,8 @@ export class BetaDisk128 {
     this.drq = true;
     this.intrq = false;
     this.readActivityMask |= 1 << (this.drive & 0x03);
+    this.soundEventMask |= 2;
+    this.soundLastTrack = cyl;
   }
 
   private execCommand(cmd: number): void {
@@ -507,20 +522,36 @@ export class BetaDisk128 {
       this.drq = false;
       if (type === 0x00) {
         // Restore
+        const prev = this.tracks[this.drive];
         this.tracks[this.drive] = 0;
         this.trackReg = 0;
+        if (prev > 0) {
+          this.soundStepCount += prev;
+          this.soundLastTrack = 0;
+        }
       } else if (type === 0x01) {
         // Seek
+        const prev = this.tracks[this.drive];
         const target = Math.min(79, this.dataReg);
         this.tracks[this.drive] = target;
         this.trackReg = target;
+        const delta = Math.abs(target - prev);
+        if (delta > 0) {
+          this.soundStepCount += delta;
+          this.soundLastTrack = target;
+        }
       } else {
         // Step / Step In / Step Out
         if (type >= 0x04 && type <= 0x05) this.stepDir = 1;
         else if (type >= 0x06 && type <= 0x07) this.stepDir = -1;
-        const next = Math.max(0, Math.min(79, this.tracks[this.drive] + this.stepDir));
+        const prev = this.tracks[this.drive];
+        const next = Math.max(0, Math.min(79, prev + this.stepDir));
         this.tracks[this.drive] = next;
         if (cmd & 0x10) this.trackReg = next;
+        if (next !== prev) {
+          this.soundStepCount += 1;
+          this.soundLastTrack = next;
+        }
       }
       this.intrq = true;
       return;
@@ -545,8 +576,9 @@ export class BetaDisk128 {
     if (type === 0x0c) {
       // Read Address
       this.lastCmdType = 'III';
+      const cyl = this.tracks[this.drive];
       const custom = this.customDisks[this.drive];
-      const trackSecs = custom?.tracks[this.tracks[this.drive] * 2 + this.side];
+      const trackSecs = custom?.tracks[cyl * 2 + this.side];
       if (trackSecs && trackSecs.length > 0) {
         const sec = trackSecs[this.readAddrCursor % trackSecs.length];
         this.readAddrCursor = (this.readAddrCursor + 1) % trackSecs.length;
@@ -555,7 +587,7 @@ export class BetaDisk128 {
         this.readAddrBuf[2] = sec.r;
         this.readAddrBuf[3] = sec.n;
       } else {
-        this.readAddrBuf[0] = this.tracks[this.drive];
+        this.readAddrBuf[0] = cyl;
         this.readAddrBuf[1] = this.side;
         this.readAddrBuf[2] = this.sectorReg;
         this.readAddrBuf[3] = 1; // 256 bytes/sector
@@ -567,6 +599,8 @@ export class BetaDisk128 {
       this.busy = true;
       this.drq = true;
       this.intrq = false;
+      this.soundEventMask |= 1;
+      this.soundLastTrack = cyl;
       return;
     }
 
