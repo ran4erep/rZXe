@@ -134,7 +134,7 @@ export function getSpectrumKeyDisplayLabel(
 }
 
 const MIN_VIRTUAL_HOLD_FRAMES = 3;
-const QAOP_DIRECTION_KEYS = ['P', 'O', 'A', 'Q'] as const;
+const QAOP_JOY_KEYS = ['P', 'O', 'A', 'Q', 'SPACE'] as const;
 
 export type JoystickMode = 'kempston' | 'qaop';
 
@@ -162,15 +162,20 @@ export class KeyboardMatrix {
   public readonly rows = new Uint8Array(8);
   // Active sources per matrix position so multi-touch + physical keys never stomp each other
   private readonly counts = new Uint8Array(40);
-  // Kempston joystick bits: 0=R, 1=L, 2=D, 3=U, 4=Fire (virtual | hardware gamepad)
+  // Kempston joystick bits: 0=R, 1=L, 2=D, 3=U, 4=Fire (virtual | custom | hardware gamepad)
   public kempston = 0;
   private virtualKempstonMask = 0;
+  private customJoyMask = 0;
   private hardwareGamepadMask = 0;
   private hardwareGamepadStickMask = 0;
+  private appliedQaopMask = 0;
   private readonly kempstonHoldFrames = new Uint8Array(5);
   private kempstonPendingMask = 0;
   private continuousPadMask = 0;
   private joystickMode: JoystickMode = 'kempston';
+  // Reference-guarded direct holds for custom touch overlay & physical gamepad actions
+  private readonly customDirectKeys = new Uint8Array(40);
+  private readonly hardwareDirectKeys = new Uint8Array(40);
 
   // Kempston mouse state (ports 0xFBDF=X, 0xFFDF=Y, 0xFADF=buttons+wheel)
   public mouseX = 128;
@@ -197,8 +202,34 @@ export class KeyboardMatrix {
     this.rows.fill(0x1f);
   }
 
+  private syncQaopMask(nextMask: number): void {
+    const masked = nextMask & 0x1f;
+    const prevMask = this.appliedQaopMask;
+    if (prevMask === masked) return;
+    this.appliedQaopMask = masked;
+    const diff = prevMask ^ masked;
+    for (let bit = 0; bit < 5; bit++) {
+      const bitMask = 1 << bit;
+      if ((diff & bitMask) !== 0 && (masked & bitMask) === 0) {
+        this.setKeyDelta(QAOP_JOY_KEYS[bit], -1);
+      }
+    }
+    for (let bit = 0; bit < 5; bit++) {
+      const bitMask = 1 << bit;
+      if ((diff & bitMask) !== 0 && (masked & bitMask) !== 0) {
+        this.setKeyDelta(QAOP_JOY_KEYS[bit], 1);
+      }
+    }
+  }
+
   private syncKempston(): void {
-    this.kempston = (this.virtualKempstonMask | this.hardwareGamepadMask) & 0x1f;
+    if (this.joystickMode === 'qaop') {
+      this.kempston = this.virtualKempstonMask & 0x1f;
+      this.syncQaopMask(this.continuousPadMask | this.customJoyMask | this.hardwareGamepadMask);
+      return;
+    }
+    this.syncQaopMask(0);
+    this.kempston = (this.virtualKempstonMask | this.customJoyMask | this.hardwareGamepadMask) & 0x1f;
   }
 
   private syncPhysicalShiftCaps(): void {
@@ -212,6 +243,8 @@ export class KeyboardMatrix {
   public clearAll(): void {
     this.rows.fill(0x1f);
     this.counts.fill(0);
+    this.customDirectKeys.fill(0);
+    this.hardwareDirectKeys.fill(0);
     this.physicalPressed.clear();
     this.physicalShiftCount = 0;
     this.physicalPunctSuppressCount = 0;
@@ -221,8 +254,10 @@ export class KeyboardMatrix {
     this.virtualHoldFrames.clear();
     this.virtualPointers.clear();
     this.virtualKempstonMask = 0;
+    this.customJoyMask = 0;
     this.hardwareGamepadMask = 0;
     this.hardwareGamepadStickMask = 0;
+    this.appliedQaopMask = 0;
     this.kempston = 0;
     this.kempstonPendingMask = 0;
     this.kempstonHoldFrames.fill(0);
@@ -410,7 +445,9 @@ export class KeyboardMatrix {
 
   public releaseAllVirtual(): void {
     this.setContinuousPadMask(0);
+    this.customJoyMask = 0;
     this.virtualPointers.clear();
+    this.releaseTrackedArray(this.customDirectKeys);
 
     if (this.virtualPressed.size > 0) {
       for (const id of this.virtualPressed) {
@@ -431,6 +468,66 @@ export class KeyboardMatrix {
     this.mouseFracY = 0;
   }
 
+  private releaseTrackedArray(arr: Uint8Array): void {
+    for (let row = 0; row < 8; row++) {
+      for (let bit = 0; bit < 5; bit++) {
+        const idx = row * 5 + bit;
+        if (arr[idx] !== 0) {
+          arr[idx] = 0;
+          const next = Math.max(0, this.counts[idx] - 1);
+          this.counts[idx] = next;
+          if (next === 0) {
+            this.rows[row] |= 1 << bit;
+          }
+        }
+      }
+    }
+  }
+
+  public setCustomKey(id: string, down: boolean): void {
+    const pos = KEY_LOOKUP.get(id);
+    if (!pos) return;
+    const idx = pos.row * 5 + pos.bit;
+    if (down) {
+      if (this.customDirectKeys[idx] === 0) {
+        this.customDirectKeys[idx] = 1;
+        this.setKeyDelta(id, 1);
+      }
+    } else if (this.customDirectKeys[idx] !== 0) {
+      this.customDirectKeys[idx] = 0;
+      this.setKeyDelta(id, -1);
+    }
+  }
+
+  public setHardwareKey(id: string, down: boolean): void {
+    const pos = KEY_LOOKUP.get(id);
+    if (!pos) return;
+    const idx = pos.row * 5 + pos.bit;
+    if (down) {
+      if (this.hardwareDirectKeys[idx] === 0) {
+        this.hardwareDirectKeys[idx] = 1;
+        this.setKeyDelta(id, 1);
+      }
+    } else if (this.hardwareDirectKeys[idx] !== 0) {
+      this.hardwareDirectKeys[idx] = 0;
+      this.setKeyDelta(id, -1);
+    }
+  }
+
+  public setCustomJoystickMask(mask5: number): void {
+    const masked = mask5 & 0x1f;
+    if (this.customJoyMask === masked) return;
+    this.customJoyMask = masked;
+    this.syncKempston();
+  }
+
+  public setHardwareJoystickMask(mask5: number): void {
+    const masked = mask5 & 0x1f;
+    if (this.hardwareGamepadMask === masked) return;
+    this.hardwareGamepadMask = masked;
+    this.syncKempston();
+  }
+
   public getJoystickMode(): JoystickMode {
     return this.joystickMode;
   }
@@ -439,6 +536,7 @@ export class KeyboardMatrix {
     if (this.joystickMode === mode) return;
     this.setContinuousPadMask(0);
     this.joystickMode = mode;
+    this.syncKempston();
   }
 
   /**
@@ -451,24 +549,12 @@ export class KeyboardMatrix {
     if (prevMask === masked) return;
     this.continuousPadMask = masked;
 
-    const diff = prevMask ^ masked;
     if (this.joystickMode === 'qaop') {
-      // Release deactivated directions first, then engage new directions atomically
-      for (let bit = 0; bit < 4; bit++) {
-        const bitMask = 1 << bit;
-        if ((diff & bitMask) !== 0 && (masked & bitMask) === 0) {
-          this.setKeyDelta(QAOP_DIRECTION_KEYS[bit], -1);
-        }
-      }
-      for (let bit = 0; bit < 4; bit++) {
-        const bitMask = 1 << bit;
-        if ((diff & bitMask) !== 0 && (masked & bitMask) !== 0) {
-          this.setKeyDelta(QAOP_DIRECTION_KEYS[bit], 1);
-        }
-      }
+      this.syncKempston();
       return;
     }
 
+    const diff = prevMask ^ masked;
     this.virtualKempstonMask = (this.virtualKempstonMask & ~diff) | masked;
     this.kempstonPendingMask &= ~diff;
     if ((diff & 0x01) !== 0) this.kempstonHoldFrames[0] = 0;
@@ -691,6 +777,7 @@ export class KeyboardMatrix {
       this.appliedShiftCaps = false;
       this.setKeyDelta('CAPS', -1);
     }
+    this.releaseTrackedArray(this.hardwareDirectKeys);
     this.hardwareGamepadMask = 0;
     this.hardwareGamepadStickMask = 0;
     this.syncKempston();

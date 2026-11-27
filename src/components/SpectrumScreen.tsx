@@ -16,6 +16,7 @@ interface SpectrumScreenProps {
   paused: boolean;
   modalOpen: boolean;
   showKeyboard: boolean;
+  fullscreen?: boolean;
   statusBanner: string | null;
   onUnlockAudio: () => void;
 }
@@ -29,6 +30,7 @@ export const SpectrumScreen: React.FC<SpectrumScreenProps> = React.memo(({
   paused,
   modalOpen,
   showKeyboard,
+  fullscreen = false,
   statusBanner,
   onUnlockAudio,
 }) => {
@@ -52,7 +54,7 @@ export const SpectrumScreen: React.FC<SpectrumScreenProps> = React.memo(({
     const ro = new ResizeObserver(syncSize);
     ro.observe(canvas);
     return () => ro.disconnect();
-  }, [canvasRef, borderMode, screenScale, showKeyboard]);
+  }, [canvasRef, borderMode, screenScale, showKeyboard, fullscreen]);
 
   const releaseHeldMouseButtons = useCallback(() => {
     if (heldButtonsMaskRef.current !== 0) {
@@ -200,8 +202,9 @@ export const SpectrumScreen: React.FC<SpectrumScreenProps> = React.memo(({
     [canvasRef, inputBlocked, keyboard]
   );
 
-  const outerClassName =
-    screenScale === 'stretch'
+  const outerClassName = fullscreen
+    ? 'relative flex-1 flex items-center justify-center w-full h-full min-h-0 p-0 bg-black'
+    : screenScale === 'stretch'
       ? `relative flex items-stretch justify-center min-h-0 w-full p-0 ${
           showKeyboard ? 'flex-none sm:flex-1' : 'flex-1'
         }`
@@ -209,8 +212,9 @@ export const SpectrumScreen: React.FC<SpectrumScreenProps> = React.memo(({
           showKeyboard ? 'flex-none sm:flex-1 px-0 sm:px-3 pt-0 sm:pt-2' : 'flex-1 p-2 sm:p-4'
         }`;
 
-  const sizeBoxClassName =
-    screenScale === 'stretch'
+  const sizeBoxClassName = fullscreen
+    ? 'flex-1 w-full h-full min-h-0 [container-type:size] flex items-center justify-center'
+    : screenScale === 'stretch'
       ? 'w-full h-full flex items-stretch justify-center'
       : screenScale === 'aspect'
       ? showKeyboard
@@ -218,8 +222,11 @@ export const SpectrumScreen: React.FC<SpectrumScreenProps> = React.memo(({
         : 'w-full h-full [container-type:size] flex items-center justify-center'
       : 'w-full h-full flex items-center justify-center';
 
-  const wrapperClassName =
-    screenScale === 'stretch'
+  const wrapperClassName = fullscreen
+    ? screenScale === 'stretch'
+      ? 'relative bg-black overflow-hidden w-full h-full'
+      : 'relative bg-black overflow-hidden w-[min(100cqw,calc(100cqh*4/3))] h-[min(100cqh,calc(100cqw*3/4))]'
+    : screenScale === 'stretch'
       ? `relative bg-black overflow-hidden w-full ${showKeyboard ? 'h-[38dvh] sm:h-full' : 'h-full'}`
       : screenScale === 'aspect'
       ? showKeyboard
@@ -232,7 +239,7 @@ export const SpectrumScreen: React.FC<SpectrumScreenProps> = React.memo(({
         }`;
 
   const autoWrapperStyle =
-    screenScale === 'auto' && !showKeyboard
+    !fullscreen && screenScale === 'auto' && !showKeyboard
       ? {
           maxHeight: '100%',
           width: 'min(100%, calc((100dvh - 48px - 32px) * 4 / 3))',

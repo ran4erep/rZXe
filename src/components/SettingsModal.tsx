@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { X, Check, ChevronDown } from 'lucide-react';
+import { X, Check, ChevronDown, Gamepad2, RotateCcw } from 'lucide-react';
 import {
   EmulatorSettings,
   KeyboardMode,
@@ -8,12 +8,19 @@ import {
   ScreenScaleMode,
   GigascreenMode,
 } from '../emulator/settingsStorage';
+import {
+  countCalibratedBindings,
+  GamepadCalibrationProfile,
+} from '../emulator/gamepadCalibration';
 
 export type { EmulatorSettings, KeyboardMode, JoystickMode, BorderMode, ScreenScaleMode, GigascreenMode };
 
 interface SettingsModalProps {
   open: boolean;
   settings: EmulatorSettings;
+  gamepadCalibration: GamepadCalibrationProfile | null;
+  onOpenGamepadCalibration: () => void;
+  onResetGamepadCalibration: () => void;
   onChange: (patch: Partial<EmulatorSettings>) => void;
   onClose: () => void;
 }
@@ -213,16 +220,23 @@ const INITIAL_EXPANDED_MAP: Record<CategoryKey, boolean> = {
 
 interface SettingsModalContentProps {
   settings: EmulatorSettings;
+  gamepadCalibration: GamepadCalibrationProfile | null;
+  onOpenGamepadCalibration: () => void;
+  onResetGamepadCalibration: () => void;
   onChange: (patch: Partial<EmulatorSettings>) => void;
   onClose: () => void;
 }
 
 const SettingsModalContent: React.FC<SettingsModalContentProps> = ({
   settings,
+  gamepadCalibration,
+  onOpenGamepadCalibration,
+  onResetGamepadCalibration,
   onChange,
   onClose,
 }) => {
   const [expandedMap, setExpandedMap] = useState<Record<CategoryKey, boolean>>(INITIAL_EXPANDED_MAP);
+  const calibratedCount = countCalibratedBindings(gamepadCalibration);
 
   const toggleCategory = (key: CategoryKey) => {
     setExpandedMap((prev) => ({ ...prev, [key]: !prev[key] }));
@@ -309,6 +323,48 @@ const SettingsModalContent: React.FC<SettingsModalContentProps> = ({
                     {label}
                   </button>
                 ))}
+              </div>
+            </div>
+
+            <div className="bg-zinc-950/60 border border-white/10 rounded-lg p-3 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <div className="min-w-0">
+                  <span className="block text-xs font-semibold text-zinc-100">
+                    Физический геймпад
+                  </span>
+                  <span
+                    data-testid="gamepad-calibration-status"
+                    className="block text-[11px] text-zinc-400 truncate mt-0.5"
+                  >
+                    {gamepadCalibration
+                      ? `Откалиброван (${calibratedCount} эл.) · ${gamepadCalibration.padId}`
+                      : 'Стандартная схема (W3C)'}
+                  </span>
+                </div>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  data-testid="gamepad-calibration-btn"
+                  onClick={onOpenGamepadCalibration}
+                  className="flex-1 h-9 px-3 rounded-lg bg-zinc-800 hover:bg-zinc-700 border border-white/10 text-xs font-semibold text-zinc-100 inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                >
+                  <Gamepad2 className="w-4 h-4 text-amber-400" />
+                  Калибровка геймпада
+                </button>
+                {gamepadCalibration && (
+                  <button
+                    type="button"
+                    data-testid="gamepad-calibration-clear-btn"
+                    onClick={onResetGamepadCalibration}
+                    aria-label="Сбросить калибровку геймпада"
+                    title="Сбросить на стандартную схему"
+                    className="h-9 px-2.5 rounded-lg bg-zinc-800 hover:bg-red-950/70 text-xs font-medium text-zinc-300 hover:text-red-300 inline-flex items-center gap-1 shrink-0 transition-colors cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                    Сброс
+                  </button>
+                )}
               </div>
             </div>
 
@@ -454,9 +510,21 @@ const SettingsModalContent: React.FC<SettingsModalContentProps> = ({
 export const SettingsModal: React.FC<SettingsModalProps> = React.memo(({
   open,
   settings,
+  gamepadCalibration,
+  onOpenGamepadCalibration,
+  onResetGamepadCalibration,
   onChange,
   onClose,
 }) => {
   if (!open) return null;
-  return <SettingsModalContent settings={settings} onChange={onChange} onClose={onClose} />;
+  return (
+    <SettingsModalContent
+      settings={settings}
+      gamepadCalibration={gamepadCalibration}
+      onOpenGamepadCalibration={onOpenGamepadCalibration}
+      onResetGamepadCalibration={onResetGamepadCalibration}
+      onChange={onChange}
+      onClose={onClose}
+    />
+  );
 });

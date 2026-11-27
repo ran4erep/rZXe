@@ -90,3 +90,18 @@ body,
 .zx-fire-shadow {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
 }
+
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 6px);
+}
+
+/* Semi-transparent tactile controls when overlaid over fullscreen Spectrum screen (GPU-only opacity) */
+.zx-controls-translucent .zx-control-key {
+  opacity: 0.82;
+}
+
+.zx-controls-translucent .zx-control-key[data-pressed="true"],
+.zx-controls-translucent .zx-control-key:active {
+  opacity: 0.98;
+}
+

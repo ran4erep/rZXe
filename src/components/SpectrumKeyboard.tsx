@@ -5,6 +5,9 @@ import {
   Joystick,
   Grid2X2,
   Mouse,
+  LayoutGrid,
+  Pencil,
+  Check,
   ArrowLeft,
   ArrowDown,
   ArrowUp,
@@ -12,6 +15,7 @@ import {
   Settings,
   Languages,
 } from 'lucide-react';
+import { triggerHaptic } from '../emulator/haptics';
 import {
   SPECTRUM_KEYS,
   SpectrumKeySpec,
@@ -127,10 +131,18 @@ export function preloadControlGraphics(): void {
 // Start preloading immediately at module evaluation time instead of waiting for post-render effects
 preloadControlGraphics();
 
+export type PadMode = 'qwerty' | 'gamepad' | 'mouse' | 'custom';
+
 interface SpectrumKeyboardProps {
   keyboard: KeyboardMatrix;
   onUnlockAudio: () => void;
   transparentBackground?: boolean;
+  fullscreenOverlay?: boolean;
+  padMode?: PadMode;
+  onChangePadMode?: (mode: PadMode) => void;
+  customEditMode?: boolean;
+  onToggleCustomEditMode?: () => void;
+  customControlContent?: React.ReactNode;
   activeGameKey?: string | null;
   fallbackGameKey?: string | null;
   activeGameLabel?: string | null;
@@ -179,6 +191,7 @@ interface SpectrumKeyCellProps {
   isActive: boolean;
   isEditPulse?: boolean;
   uniformWidth?: boolean;
+  compactOverlay?: boolean;
   slotIndex?: number;
   keyDataId?: string;
   onKeyDown: (
@@ -197,6 +210,7 @@ const SpectrumKeyCell = React.memo<SpectrumKeyCellProps>(
     isActive,
     isEditPulse = false,
     uniformWidth = false,
+    compactOverlay = false,
     slotIndex,
     keyDataId,
     onKeyDown,
@@ -215,49 +229,56 @@ const SpectrumKeyCell = React.memo<SpectrumKeyCellProps>(
         className={`flex-1 ${uniformWidth ? '' : spec.widthClass ?? ''} min-w-0 flex flex-col items-center`}
       >
         {/* Faceplate legend ABOVE the keycap */}
-        <div
-          aria-hidden="true"
-          className={`w-full flex flex-col items-center justify-end pb-[1px] leading-none ${
-            isFirstRow ? 'h-[19px] sm:h-[21px]' : 'h-[9px] sm:h-[11px]'
-          }`}
-        >
-          {isFirstRow && (
-            <span
-              className={`text-[5.5px] sm:text-[7.5px] font-bold tracking-tight leading-none mb-[1px] ${
-                spec.colorName === 'BLACK'
-                  ? 'bg-zinc-100 text-zinc-950 px-1 rounded-[2px]'
-                  : ''
-              }`}
-              style={
-                spec.colorName && spec.colorName !== 'BLACK'
-                  ? { color: spec.colorNameHex }
-                  : undefined
-              }
-            >
-              {spec.colorName ?? '\u00A0'}
-            </span>
-          )}
-          <span
-            className={`text-center font-semibold leading-none tracking-tight ${
-              spec.topKind === 'green'
-                ? 'text-[6.5px] sm:text-[9px] text-[#34d399] whitespace-nowrap'
-                : 'text-[5.5px] sm:text-[8px] text-zinc-100 whitespace-nowrap'
+        {!compactOverlay && (
+          <div
+            aria-hidden="true"
+            className={`w-full flex flex-col items-center justify-end pb-[1px] leading-none ${
+              isFirstRow ? 'h-[19px] sm:h-[21px]' : 'h-[9px] sm:h-[11px]'
             }`}
           >
-            {spec.topText ?? '\u00A0'}
-          </span>
-        </div>
+            {isFirstRow && (
+              <span
+                className={`text-[5.5px] sm:text-[7.5px] font-bold tracking-tight leading-none mb-[1px] ${
+                  spec.colorName === 'BLACK'
+                    ? 'bg-zinc-100 text-zinc-950 px-1 rounded-[2px]'
+                    : ''
+                }`}
+                style={
+                  spec.colorName && spec.colorName !== 'BLACK'
+                    ? { color: spec.colorNameHex }
+                    : undefined
+                }
+              >
+                {spec.colorName ?? '\u00A0'}
+              </span>
+            )}
+            <span
+              className={`text-center font-semibold leading-none tracking-tight ${
+                spec.topKind === 'green'
+                  ? 'text-[6.5px] sm:text-[9px] text-[#34d399] whitespace-nowrap'
+                  : 'text-[5.5px] sm:text-[8px] text-zinc-100 whitespace-nowrap'
+              }`}
+            >
+              {spec.topText ?? '\u00A0'}
+            </span>
+          </div>
+        )}
 
         {/* Rubber keycap */}
         <button
           type="button"
           data-key-id={keyDataId}
+          data-pressed={isActive ? 'true' : 'false'}
           aria-label={ariaLabel}
           aria-pressed={isActive}
           onPointerDown={handlePointerDown}
           onPointerUp={onKeyUp}
           onPointerCancel={onKeyUp}
-          className={`relative overflow-hidden w-full h-[43px] sm:h-[48px] rounded-md border flex flex-col items-center justify-center gap-[1.5px] sm:gap-[2px] pt-[6px] pb-[8px] px-0.5 sm:pt-[6px] sm:pb-[9px] sm:px-2 transition-transform duration-75 cursor-pointer bg-[#1a1c22] ${
+          className={`zx-control-key relative overflow-hidden w-full ${
+            compactOverlay
+              ? 'h-[25px] sm:h-[27px] rounded-[5px] py-0.5 px-0.5 sm:px-1.5'
+              : 'h-[38px] sm:h-[46px] rounded-md gap-[1.5px] sm:gap-[2px] pt-[5px] pb-[7px] px-0.5 sm:pt-[6px] sm:pb-[9px] sm:px-2'
+          } border flex flex-col items-center justify-center transition-transform duration-75 cursor-pointer bg-[#1a1c22] ${
             isEditPulse
               ? 'border-white/95 text-white'
               : isActive
@@ -298,34 +319,46 @@ const SpectrumKeyCell = React.memo<SpectrumKeyCellProps>(
           )}
 
           {isLetterKey ? (
-            <>
-              <span className="relative z-10 text-[6.5px] sm:text-[8px] font-semibold text-[#ff6b6b] truncate max-w-full leading-none tracking-tight zx-text-shadow">
-                {spec.symbol ?? '\u00A0'}
-              </span>
-              <span className="relative z-10 text-[11px] sm:text-[13.5px] font-bold leading-none zx-text-shadow">
+            compactOverlay ? (
+              <span className="relative z-10 text-[11px] sm:text-[12.5px] font-bold leading-none zx-text-shadow">
                 {displayLabel}
               </span>
-              <span className="relative z-10 text-[5.5px] sm:text-[7px] font-semibold text-zinc-200 truncate max-w-full leading-none tracking-tighter zx-text-shadow">
-                {spec.keyword ?? '\u00A0'}
-              </span>
-            </>
+            ) : (
+              <>
+                <span className="relative z-10 text-[6.5px] sm:text-[8px] font-semibold text-[#ff6b6b] truncate max-w-full leading-none tracking-tight zx-text-shadow">
+                  {spec.symbol ?? '\u00A0'}
+                </span>
+                <span className="relative z-10 text-[11px] sm:text-[13.5px] font-bold leading-none zx-text-shadow">
+                  {displayLabel}
+                </span>
+                <span className="relative z-10 text-[5.5px] sm:text-[7px] font-semibold text-zinc-200 truncate max-w-full leading-none tracking-tighter zx-text-shadow">
+                  {spec.keyword ?? '\u00A0'}
+                </span>
+              </>
+            )
           ) : spec.subLabel ? (
-            <div className="relative z-10 w-full h-full flex flex-col items-center justify-center gap-0.5 leading-none zx-text-shadow">
+            <div className="relative z-10 w-full h-full flex flex-col items-center justify-center gap-0 leading-none zx-text-shadow">
               {spec.id === 'SPACE' ? (
-                <>
-                  <span className="text-[6px] sm:text-[7.5px] font-semibold text-zinc-200 tracking-tight">
-                    {spec.subLabel}
-                  </span>
-                  <span className="text-[9px] sm:text-[10.5px] font-bold tracking-tight">
+                compactOverlay ? (
+                  <span className="text-[8.5px] sm:text-[9.5px] font-bold tracking-tight">
                     {spec.label}
                   </span>
-                </>
+                ) : (
+                  <>
+                    <span className="text-[6px] sm:text-[7.5px] font-semibold text-zinc-200 tracking-tight">
+                      {spec.subLabel}
+                    </span>
+                    <span className="text-[9px] sm:text-[10.5px] font-bold tracking-tight">
+                      {spec.label}
+                    </span>
+                  </>
+                )
               ) : (
                 <>
-                  <span className="text-[6.5px] sm:text-[9px] font-bold tracking-tighter">
+                  <span className={compactOverlay ? 'text-[6px] sm:text-[7.5px] font-bold tracking-tighter' : 'text-[6.5px] sm:text-[9px] font-bold tracking-tighter'}>
                     {spec.label}
                   </span>
-                  <span className="text-[6px] sm:text-[8px] font-semibold tracking-tight">
+                  <span className={compactOverlay ? 'text-[5.5px] sm:text-[7px] font-semibold tracking-tight' : 'text-[6px] sm:text-[8px] font-semibold tracking-tight'}>
                     {spec.subLabel}
                   </span>
                 </>
@@ -352,14 +385,16 @@ const SpectrumKeyCell = React.memo<SpectrumKeyCellProps>(
         </button>
 
         {/* Red Extended+Symbol legend BELOW the keycap */}
-        <div
-          aria-hidden="true"
-          className="w-full h-[9px] sm:h-[11px] flex items-start justify-center pt-[1px] leading-none"
-        >
-          <span className="text-[6px] sm:text-[8.5px] font-semibold text-[#ff5252] tracking-tight whitespace-nowrap leading-none">
-            {spec.bottomText ?? '\u00A0'}
-          </span>
-        </div>
+        {!compactOverlay && (
+          <div
+            aria-hidden="true"
+            className="w-full h-[9px] sm:h-[11px] flex items-start justify-center pt-[1px] leading-none"
+          >
+            <span className="text-[6px] sm:text-[8.5px] font-semibold text-[#ff5252] tracking-tight whitespace-nowrap leading-none">
+              {spec.bottomText ?? '\u00A0'}
+            </span>
+          </div>
+        )}
       </div>
     );
   }
@@ -381,15 +416,6 @@ const CONTROL_AREA_TRANSPARENT_STYLE: React.CSSProperties = {
   touchAction: 'none',
 };
 
-function triggerHaptic(ms = 10): void {
-  if (typeof navigator === 'undefined' || typeof navigator.vibrate !== 'function') return;
-  try {
-    navigator.vibrate(ms);
-  } catch {
-    // Ignore if blocked before user gesture
-  }
-}
-
 function preventDefaultEvent(e: React.SyntheticEvent): void {
   e.preventDefault();
 }
@@ -398,6 +424,12 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
   keyboard,
   onUnlockAudio,
   transparentBackground = false,
+  fullscreenOverlay = false,
+  padMode: controlledPadMode,
+  onChangePadMode,
+  customEditMode = false,
+  onToggleCustomEditMode,
+  customControlContent,
   activeGameKey = null,
   fallbackGameKey = null,
   activeGameLabel = null,
@@ -405,7 +437,18 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
   keyboardLayout: controlledLayout,
   onToggleKeyboardLayout,
 }) => {
-  const [padMode, setPadMode] = useState<'qwerty' | 'gamepad' | 'mouse'>('qwerty');
+  const [uncontrolledPadMode, setUncontrolledPadMode] = useState<PadMode>('qwerty');
+  const padMode = controlledPadMode ?? uncontrolledPadMode;
+  const setPadMode = useCallback(
+    (nextMode: PadMode) => {
+      if (onChangePadMode) {
+        onChangePadMode(nextMode);
+      } else {
+        setUncontrolledPadMode(nextMode);
+      }
+    },
+    [onChangePadMode]
+  );
   const [gamepadType, setGamepadType] = useState<'stick' | 'dpad'>('stick');
   const [uncontrolledLayout, setUncontrolledLayout] = useState<KeyboardLayout>('en');
   const keyboardLayout = controlledLayout ?? uncontrolledLayout;
@@ -514,7 +557,13 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
   const touchpadGlowRef = useRef<HTMLDivElement | null>(null);
   const touchpadPointerIdRef = useRef<number | null>(null);
   const touchpadLastPosRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
-  const touchpadDownMetaRef = useRef<{ time: number; travel: number }>({ time: 0, travel: 0 });
+  const touchpadDownMetaRef = useRef<{ time: number; travel: number; tapHoldDrag: boolean }>({
+    time: 0,
+    travel: 0,
+    tapHoldDrag: false,
+  });
+  const lastTouchpadTapUpRef = useRef(0);
+  const touchpadTapClickTimerRef = useRef<number | null>(null);
 
   const applyStickMask = useCallback(
     (nextMask: number) => {
@@ -560,11 +609,16 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
   }, [applyDpadMask]);
 
   const resetTouchpad = useCallback(() => {
+    const wasTapHold = touchpadDownMetaRef.current.tapHoldDrag;
     touchpadPointerIdRef.current = null;
+    touchpadDownMetaRef.current.tapHoldDrag = false;
     if (touchpadGlowRef.current) {
       touchpadGlowRef.current.style.opacity = '0';
     }
-  }, []);
+    if (wasTapHold) {
+      keyboard.setKempstonMouseButton(0, false);
+    }
+  }, [keyboard]);
 
   const syncPressedState = useCallback(() => {
     setPressedIds((prev) => {
@@ -625,6 +679,10 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
   const releaseAllPointers = useCallback(() => {
     shiftSlidePointersRef.current.clear();
     updateMouseLatchMask(0);
+    if (touchpadTapClickTimerRef.current !== null) {
+      window.clearTimeout(touchpadTapClickTimerRef.current);
+      touchpadTapClickTimerRef.current = null;
+    }
     if (activePointers.current.size > 0) {
       activePointers.current.clear();
       setPressedIds(new Set());
@@ -653,7 +711,7 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
     if (padMode !== 'mouse') {
       resetTouchpad();
     }
-    if (padMode === 'qwerty') {
+    if (padMode === 'qwerty' || padMode === 'custom') {
       setIsEditingTopRow(false);
       setPickingSlotIndex(null);
       setSaveMenuOpen(false);
@@ -760,10 +818,21 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
   }, [applyDpadMask, keyboard, releaseAllPointers, releasePointerById, resetDpad, resetStick, resetTouchpad, syncPressedState, updateStickFromClientPos]);
 
   // Suppress native browser long-press gesture & system vibration on touch screens
+  // while keeping toolbar/form/select taps working natively
   useEffect(() => {
     const el = sectionRef.current;
     if (!el) return;
     const blockBrowserLongPress = (e: Event) => {
+      const target = e.target as Element | null;
+      if (
+        e.type === 'touchstart' &&
+        target?.closest('input, textarea, select, [role="toolbar"], [role="listbox"], [role="option"], [data-native-tap="true"]')
+      ) {
+        return;
+      }
+      if (e.type === 'contextmenu' && target?.closest('input, textarea')) {
+        return;
+      }
       if (e.cancelable) e.preventDefault();
     };
     el.addEventListener('touchstart', blockBrowserLongPress, { passive: false });
@@ -1152,17 +1221,23 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
       e.preventDefault();
       onUnlockAudio();
       if (touchpadPointerIdRef.current !== null) return;
+      const now = performance.now();
+      const isTapHoldDrag = now - lastTouchpadTapUpRef.current < 240;
       touchpadPointerIdRef.current = e.pointerId;
       touchpadLastPosRef.current = { x: e.clientX, y: e.clientY };
-      touchpadDownMetaRef.current = { time: performance.now(), travel: 0 };
+      touchpadDownMetaRef.current = { time: now, travel: 0, tapHoldDrag: isTapHoldDrag };
       try {
         e.currentTarget.setPointerCapture(e.pointerId);
       } catch {
         // Ignore if unsupported
       }
+      if (isTapHoldDrag) {
+        keyboard.setKempstonMouseButton(0, true);
+        triggerHaptic(10);
+      }
       updateTouchpadGlow(e.clientX, e.clientY, true);
     },
-    [onUnlockAudio, updateTouchpadGlow]
+    [keyboard, onUnlockAudio, updateTouchpadGlow]
   );
 
   const handleTouchpadMove = useCallback(
@@ -1187,15 +1262,358 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
       e.preventDefault();
       const elapsed = performance.now() - touchpadDownMetaRef.current.time;
       const travel = touchpadDownMetaRef.current.travel;
+      const wasTapHoldDrag = touchpadDownMetaRef.current.tapHoldDrag;
       resetTouchpad();
-      if (e.type !== 'pointercancel' && elapsed < 220 && travel < 8) {
+      if (wasTapHoldDrag) {
+        lastTouchpadTapUpRef.current = 0;
+        return;
+      }
+      if (e.type !== 'pointercancel' && elapsed < 260 && travel < 8) {
+        lastTouchpadTapUpRef.current = performance.now();
         triggerHaptic(9);
-        keyboard.pressVirtualButton(e.pointerId, 'TOUCHPAD_TAP', EMPTY_KEYS, undefined, 0);
-        keyboard.releaseVirtualButton(e.pointerId);
+        if (touchpadTapClickTimerRef.current !== null) {
+          window.clearTimeout(touchpadTapClickTimerRef.current);
+        }
+        keyboard.setKempstonMouseButton(0, true);
+        touchpadTapClickTimerRef.current = window.setTimeout(() => {
+          keyboard.setKempstonMouseButton(0, false);
+          touchpadTapClickTimerRef.current = null;
+        }, 65);
       }
     },
     [keyboard, resetTouchpad]
   );
+
+  if (fullscreenOverlay) {
+    return (
+      <section
+        ref={sectionRef}
+        aria-label="Управление ZX Spectrum"
+        className="control-surface zx-controls-translucent w-full h-full flex flex-col justify-end select-none touch-none pointer-events-none"
+        style={CONTROL_AREA_TRANSPARENT_STYLE}
+        onContextMenu={preventDefaultEvent}
+        onDragStart={preventDefaultEvent}
+      >
+        {padMode === 'qwerty' ? (
+          <div
+            key="fs-pad-qwerty"
+            className="w-full max-w-[580px] mx-auto px-1.5 pb-1 pt-0.5 flex flex-col justify-end pointer-events-none"
+          >
+            <div className="w-full bg-[#14161b]/60 backdrop-blur-[2px] rounded-xl p-1 border border-white/12 flex flex-col gap-[2px] shadow-2xl pointer-events-auto">
+              {SPECTRUM_KEYS.map((row, rIdx) => (
+                <div key={rIdx} className="flex items-stretch gap-[2px] shrink-0">
+                  {row.map((spec) => {
+                    const isLatched =
+                      (spec.id === 'CAPS' && (mouseLatchMask & 1) !== 0) ||
+                      (spec.id === 'SYMBOL' && (mouseLatchMask & 2) !== 0);
+                    return (
+                      <SpectrumKeyCell
+                        key={spec.id}
+                        spec={spec}
+                        displayLabel={getSpectrumKeyDisplayLabel(spec, keyboardLayout)}
+                        keyDataId={spec.id}
+                        isFirstRow={rIdx === 0}
+                        compactOverlay
+                        isActive={pressedIds.has(spec.id) || isLatched}
+                        onKeyDown={handleKeyDown}
+                        onKeyUp={handleKeyUp}
+                      />
+                    );
+                  })}
+                </div>
+              ))}
+
+              {/* Dedicated compact cursor arrows row (Shift + 5..8) */}
+              <div
+                data-testid="fs-qwerty-arrows"
+                className="h-[24px] sm:h-[26px] flex items-stretch gap-[2px] shrink-0 pt-[1px]"
+              >
+                {ARROW_BUTTONS.map((arrow, arrowIdx) => {
+                  const isActive = pressedIds.has(arrow.id);
+                  const ArrowIcon = arrow.Icon;
+                  return (
+                    <button
+                      key={arrow.id}
+                      type="button"
+                      data-arrow-idx={arrowIdx}
+                      aria-label={arrow.ariaLabel}
+                      data-pressed={isActive ? 'true' : 'false'}
+                      aria-pressed={isActive}
+                      onPointerDown={handleArrowDown}
+                      onPointerUp={releaseVirtualButton}
+                      onPointerCancel={releaseVirtualButton}
+                      className={`zx-control-key relative overflow-hidden flex-1 rounded-[5px] border flex items-center justify-center transition-transform duration-75 cursor-pointer bg-[#1a1c22] ${
+                        isActive
+                          ? 'border-zinc-200 text-white translate-y-[1px]'
+                          : 'border-white/15 text-zinc-100'
+                      }`}
+                    >
+                      <img
+                        src={getControlAssetSrc(keycapRubberImg)}
+                        alt=""
+                        aria-hidden="true"
+                        draggable={false}
+                        decoding="sync"
+                        referrerPolicy="no-referrer"
+                        className="pointer-events-none select-none absolute inset-0 w-full h-full object-fill scale-x-[1.28] scale-y-[1.31] opacity-95"
+                      />
+                      {isActive && (
+                        <span
+                          aria-hidden="true"
+                          className="pointer-events-none absolute inset-0 bg-white/15"
+                        />
+                      )}
+                      <ArrowIcon
+                        aria-hidden="true"
+                        className="relative z-10 w-3.5 h-3.5 stroke-[2.75]"
+                      />
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+          </div>
+        ) : padMode === 'gamepad' ? (
+          <div
+            key="fs-pad-gamepad"
+            className="w-full h-full flex items-end justify-between px-3 pb-3 gap-3 pointer-events-none"
+          >
+            <div className="pointer-events-auto">
+              {gamepadType === 'stick' ? (
+                <div
+                  key="fs-gamepad-stick-base"
+                  ref={stickBaseRef}
+                  data-testid="kempston-stick"
+                  data-stick-mask="0"
+                  onPointerDown={handleStickDown}
+                  onPointerMove={handleStickMove}
+                  onPointerUp={handleStickUp}
+                  onPointerCancel={handleStickUp}
+                  onLostPointerCapture={handleStickUp}
+                  className="zx-control-key relative w-36 h-36 sm:w-44 sm:h-44 rounded-full overflow-hidden bg-[#14161b]/85 border border-white/20 shadow-2xl flex items-center justify-center touch-none cursor-grab active:cursor-grabbing shrink-0"
+                >
+                  <img
+                    src={getControlAssetSrc(joystickBaseImg)}
+                    alt=""
+                    aria-hidden="true"
+                    draggable={false}
+                    loading="eager"
+                    decoding="sync"
+                    className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover scale-[1.24]"
+                  />
+                  <div
+                    ref={stickKnobRef}
+                    className="pointer-events-none relative z-10 w-14 h-14 sm:w-16 sm:h-16 rounded-full overflow-hidden shadow-[0_8px_18px_rgba(0,0,0,0.85)] flex items-center justify-center will-change-transform"
+                  >
+                    <img
+                      src={getControlAssetSrc(joystickKnobImg)}
+                      alt=""
+                      aria-hidden="true"
+                      draggable={false}
+                      loading="eager"
+                      decoding="sync"
+                      className="pointer-events-none select-none w-full h-full object-cover scale-[1.47]"
+                    />
+                  </div>
+                </div>
+              ) : (
+                (() => {
+                  const dpadR = (dpadMask & 0x01) !== 0;
+                  const dpadL = (dpadMask & 0x02) !== 0;
+                  const dpadD = (dpadMask & 0x04) !== 0;
+                  const dpadU = (dpadMask & 0x08) !== 0;
+                  const tiltX = (dpadU ? 9 : 0) - (dpadD ? 9 : 0);
+                  const tiltY = (dpadR ? 9 : 0) - (dpadL ? 9 : 0);
+                  return (
+                    <div
+                      key="fs-gamepad-dpad-base"
+                      ref={dpadBaseRef}
+                      data-testid="kempston-dpad"
+                      data-dpad-mask={dpadMask}
+                      role="group"
+                      aria-label="Крестовина"
+                      onPointerDown={handleDpadDown}
+                      onPointerMove={handleDpadMove}
+                      onPointerUp={handleDpadUp}
+                      onPointerCancel={handleDpadUp}
+                      onLostPointerCapture={handleDpadUp}
+                      style={
+                        dpadMask !== 0
+                          ? { transform: `perspective(320px) rotateX(${tiltX}deg) rotateY(${tiltY}deg) scale(0.97)` }
+                          : undefined
+                      }
+                      className="zx-control-key relative w-36 h-36 sm:w-44 sm:h-44 rounded-full overflow-hidden bg-[#14161b]/85 border border-white/20 shadow-2xl touch-none cursor-pointer transition-transform duration-75 shrink-0"
+                    >
+                      <img
+                        src={getControlAssetSrc(gamepadDpadImg)}
+                        alt=""
+                        aria-hidden="true"
+                        draggable={false}
+                        loading="eager"
+                        decoding="sync"
+                        className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover scale-[1.66]"
+                      />
+                    </div>
+                  );
+                })()
+              )}
+            </div>
+
+            <div className="pointer-events-auto flex flex-col items-end gap-2">
+              <div className="flex gap-2">
+                <button
+                  type="button"
+                  aria-label="ENTER"
+                  data-pressed={pressedIds.has('PAD_ENTER') ? 'true' : 'false'}
+                  aria-pressed={pressedIds.has('PAD_ENTER')}
+                  onPointerDown={handlePadEnterDown}
+                  onPointerUp={releaseVirtualButton}
+                  onPointerCancel={releaseVirtualButton}
+                  className={`zx-control-key relative overflow-hidden h-9 px-3 rounded-xl bg-[#1a1c22] border text-xs font-semibold cursor-pointer ${
+                    pressedIds.has('PAD_ENTER') ? 'border-zinc-200 text-white' : 'border-white/20 text-zinc-100'
+                  }`}
+                >
+                  <span className="relative z-10 zx-text-shadow">ENTER</span>
+                </button>
+                <button
+                  type="button"
+                  aria-label="SPACE"
+                  data-pressed={pressedIds.has('PAD_SPACE') ? 'true' : 'false'}
+                  aria-pressed={pressedIds.has('PAD_SPACE')}
+                  onPointerDown={handlePadSpaceDown}
+                  onPointerUp={releaseVirtualButton}
+                  onPointerCancel={releaseVirtualButton}
+                  className={`zx-control-key relative overflow-hidden h-9 px-3 rounded-xl bg-[#1a1c22] border text-xs font-semibold cursor-pointer ${
+                    pressedIds.has('PAD_SPACE') ? 'border-zinc-200 text-white' : 'border-white/20 text-zinc-100'
+                  }`}
+                >
+                  <span className="relative z-10 zx-text-shadow">SPACE</span>
+                </button>
+              </div>
+              <button
+                type="button"
+                aria-label="FIRE"
+                data-pressed={pressedIds.has('PAD_FIRE') ? 'true' : 'false'}
+                aria-pressed={pressedIds.has('PAD_FIRE')}
+                onPointerDown={handlePadFireDown}
+                onPointerUp={releaseVirtualButton}
+                onPointerCancel={releaseVirtualButton}
+                className={`zx-control-key relative overflow-hidden w-28 h-[70px] sm:h-20 rounded-2xl bg-[#14161b] border text-sm font-bold text-white cursor-pointer ${
+                  pressedIds.has('PAD_FIRE')
+                    ? 'translate-y-[2px] scale-[0.95] border-red-200/90 ring-2 ring-red-400/75'
+                    : 'border-white/20 shadow-2xl'
+                }`}
+              >
+                <img
+                  src={getControlAssetSrc(gamepadFireBtnImg)}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  loading="eager"
+                  decoding="sync"
+                  className="pointer-events-none select-none absolute inset-0 w-full h-full object-cover scale-[1.64]"
+                />
+                <span className="relative z-10 tracking-wider zx-fire-shadow">FIRE</span>
+              </button>
+              <button
+                type="button"
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'mouse' && e.button !== 0) return;
+                  e.preventDefault();
+                  triggerHaptic(8);
+                  setGamepadType((t) => (t === 'stick' ? 'dpad' : 'stick'));
+                }}
+                aria-label={gamepadType === 'stick' ? 'Переключить на крестовину' : 'Переключить на стик'}
+                className="zx-control-key h-7 px-2.5 rounded-md bg-zinc-800/90 border border-white/15 text-[11px] font-medium text-zinc-200 flex items-center gap-1.5 cursor-pointer"
+              >
+                {gamepadType === 'stick' ? (
+                  <>
+                    <Grid2X2 className="w-3.5 h-3.5 text-zinc-400" />
+                    <span>Крестовина</span>
+                  </>
+                ) : (
+                  <>
+                    <Joystick className="w-3.5 h-3.5 text-red-400" />
+                    <span>Стик</span>
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        ) : (
+          /* Fullscreen Borderless Mouse Overlay (left vertical split LMB/RMB + full-screen seamless trackpad) */
+          <div
+            key="fs-pad-mouse"
+            className="w-full h-full flex flex-row pointer-events-none"
+            aria-label="Сенсорный тачпад мыши"
+          >
+            <div
+              data-testid="fullscreen-mouse-buttons"
+              className="w-12 sm:w-14 h-full shrink-0 flex flex-col gap-1.5 p-1.5 pointer-events-auto"
+            >
+              <button
+                type="button"
+                aria-label="Левая кнопка мыши"
+                data-pressed={pressedIds.has('MOUSE_LEFT') ? 'true' : 'false'}
+                aria-pressed={pressedIds.has('MOUSE_LEFT')}
+                onPointerDown={handleMouseLeftDown}
+                onPointerUp={releaseVirtualButton}
+                onPointerCancel={releaseVirtualButton}
+                className={`zx-control-key relative overflow-hidden w-full flex-1 rounded-md border flex items-center justify-center text-xs font-bold tracking-wider cursor-pointer bg-[#1a1c22] ${
+                  pressedIds.has('MOUSE_LEFT') ? 'border-white text-white scale-95' : 'border-white/25 text-zinc-100'
+                }`}
+              >
+                <img
+                  src={getControlAssetSrc(mouseBtnRetroImg)}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  loading="eager"
+                  decoding="sync"
+                  className="pointer-events-none select-none absolute inset-0 w-full h-full object-fill opacity-85"
+                />
+                <span className="relative z-10 zx-text-shadow">ЛКМ</span>
+              </button>
+              <button
+                type="button"
+                aria-label="Правая кнопка мыши"
+                data-pressed={pressedIds.has('MOUSE_RIGHT') ? 'true' : 'false'}
+                aria-pressed={pressedIds.has('MOUSE_RIGHT')}
+                onPointerDown={handleMouseRightDown}
+                onPointerUp={releaseVirtualButton}
+                onPointerCancel={releaseVirtualButton}
+                className={`zx-control-key relative overflow-hidden w-full flex-1 rounded-md border flex items-center justify-center text-xs font-bold tracking-wider cursor-pointer bg-[#1a1c22] ${
+                  pressedIds.has('MOUSE_RIGHT') ? 'border-white text-white scale-95' : 'border-white/25 text-zinc-100'
+                }`}
+              >
+                <img
+                  src={getControlAssetSrc(mouseBtnRetroImg)}
+                  alt=""
+                  aria-hidden="true"
+                  draggable={false}
+                  loading="eager"
+                  decoding="sync"
+                  className="pointer-events-none select-none absolute inset-0 w-full h-full object-fill opacity-85"
+                />
+                <span className="relative z-10 zx-text-shadow">ПКМ</span>
+              </button>
+            </div>
+            <div
+              ref={touchpadRef}
+              role="application"
+              aria-label="Сенсорная панель Kempston мыши"
+              data-testid="kempston-touchpad"
+              onPointerDown={handleTouchpadDown}
+              onPointerMove={handleTouchpadMove}
+              onPointerUp={handleTouchpadUp}
+              onPointerCancel={handleTouchpadUp}
+              className="pointer-events-auto relative flex-1 h-full overflow-hidden touch-none cursor-crosshair bg-transparent"
+            />
+          </div>
+        )}
+      </section>
+    );
+  }
 
   return (
     <section
@@ -1203,8 +1621,18 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
       aria-label="Клавиатура ZX Spectrum"
       className={`control-surface flex-1 sm:flex-none w-full ${
         transparentBackground ? 'bg-transparent' : 'bg-[#13151a]'
-      } border-t border-white/10 flex flex-col justify-start gap-2 px-1.5 pt-2 pb-[max(8px,env(safe-area-inset-bottom))] select-none touch-none`}
-      style={transparentBackground ? CONTROL_AREA_TRANSPARENT_STYLE : CONTROL_AREA_STYLE}
+      } border-t border-white/10 flex flex-col justify-start gap-2 px-1.5 pt-2 pb-[max(8px,env(safe-area-inset-bottom))] select-none ${
+        padMode === 'custom' ? 'touch-manipulation' : 'touch-none'
+      }`}
+      style={
+        padMode === 'custom'
+          ? transparentBackground
+            ? undefined
+            : CONTROL_BG_STYLE
+          : transparentBackground
+            ? CONTROL_AREA_TRANSPARENT_STYLE
+            : CONTROL_AREA_STYLE
+      }
       onContextMenu={preventDefaultEvent}
       onDragStart={preventDefaultEvent}
     >
@@ -1241,9 +1669,11 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
           </>
         ) : (
           <>
-            <div className="flex items-center gap-1">
+            <div className="flex items-center gap-1 min-w-0" role="tablist" aria-label="Режим управления">
               <button
                 type="button"
+                role="tab"
+                aria-selected={padMode === 'qwerty'}
                 onPointerDown={(e) => {
                   if (e.pointerType === 'mouse' && e.button !== 0) return;
                   e.preventDefault();
@@ -1256,17 +1686,19 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
                     setPadMode('qwerty');
                   }
                 }}
-                className={`h-8 px-2.5 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                className={`h-8 px-1.5 sm:px-2.5 rounded-md text-[10px] sm:text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                   padMode === 'qwerty'
                     ? 'bg-zinc-700 text-white'
                     : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Keyboard className="w-3.5 h-3.5" />
+                <Keyboard className="w-3.5 h-3.5 shrink-0" />
                 <span>QWERTY</span>
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={padMode === 'gamepad'}
                 onPointerDown={(e) => {
                   if (e.pointerType === 'mouse' && e.button !== 0) return;
                   e.preventDefault();
@@ -1279,17 +1711,19 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
                     setPadMode('gamepad');
                   }
                 }}
-                className={`h-8 px-2.5 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                className={`h-8 px-1.5 sm:px-2.5 rounded-md text-[10px] sm:text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                   padMode === 'gamepad'
                     ? 'bg-zinc-700 text-white'
                     : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Gamepad2 className="w-3.5 h-3.5" />
+                <Gamepad2 className="w-3.5 h-3.5 shrink-0" />
                 <span>Джойстик</span>
               </button>
               <button
                 type="button"
+                role="tab"
+                aria-selected={padMode === 'mouse'}
                 onPointerDown={(e) => {
                   if (e.pointerType === 'mouse' && e.button !== 0) return;
                   e.preventDefault();
@@ -1302,18 +1736,72 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
                     setPadMode('mouse');
                   }
                 }}
-                className={`h-8 px-2.5 rounded-md text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer ${
+                className={`h-8 px-1.5 sm:px-2.5 rounded-md text-[10px] sm:text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
                   padMode === 'mouse'
                     ? 'bg-zinc-700 text-white'
                     : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'
                 }`}
               >
-                <Mouse className="w-3.5 h-3.5" />
+                <Mouse className="w-3.5 h-3.5 shrink-0" />
                 <span>Мышь</span>
+              </button>
+              <button
+                type="button"
+                role="tab"
+                data-testid="tab-custom-controls"
+                aria-selected={padMode === 'custom'}
+                onPointerDown={(e) => {
+                  if (e.pointerType === 'mouse' && e.button !== 0) return;
+                  e.preventDefault();
+                  triggerHaptic(8);
+                  setPadMode('custom');
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' || e.key === ' ') {
+                    e.preventDefault();
+                    setPadMode('custom');
+                  }
+                }}
+                className={`h-8 px-1.5 sm:px-2.5 rounded-md text-[10px] sm:text-[11px] font-medium flex items-center gap-1 transition-colors cursor-pointer whitespace-nowrap ${
+                  padMode === 'custom'
+                    ? 'bg-zinc-700 text-white'
+                    : 'bg-zinc-900 text-zinc-400 hover:text-zinc-200'
+                }`}
+              >
+                <LayoutGrid className="w-3.5 h-3.5 shrink-0" />
+                <span>Своё</span>
               </button>
             </div>
 
             <div className="flex items-center gap-1 shrink-0">
+              {padMode === 'custom' && onToggleCustomEditMode && (
+                <button
+                  type="button"
+                  data-testid="custom-edit-toggle-btn"
+                  onPointerDown={(e) => {
+                    if (e.pointerType === 'mouse' && e.button !== 0) return;
+                    e.preventDefault();
+                    triggerHaptic(8);
+                    onToggleCustomEditMode();
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' || e.key === ' ') {
+                      e.preventDefault();
+                      onToggleCustomEditMode();
+                    }
+                  }}
+                  aria-label={customEditMode ? 'Завершить настройку управления' : 'Настроить кастомное управление'}
+                  title={customEditMode ? 'Готово' : 'Настроить'}
+                  className={`h-8 w-8 rounded-md flex items-center justify-center transition-colors cursor-pointer ${
+                    customEditMode
+                      ? 'bg-amber-500 text-zinc-950'
+                      : 'bg-zinc-900 text-amber-400 hover:bg-zinc-800'
+                  }`}
+                >
+                  {customEditMode ? <Check className="w-4 h-4" /> : <Pencil className="w-4 h-4" />}
+                </button>
+              )}
+
               <button
                 type="button"
                 data-testid="keyboard-layout-btn"
@@ -1341,7 +1829,7 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
                 <span>{keyboardLayout === 'ru' ? 'RU' : 'EN'}</span>
               </button>
 
-              {padMode !== 'qwerty' && (
+              {(padMode === 'gamepad' || padMode === 'mouse') && (
                 <div ref={gearMenuRef} className="relative shrink-0">
                 <button
                   type="button"
@@ -1827,6 +2315,13 @@ export const SpectrumKeyboard: React.FC<SpectrumKeyboardProps> = React.memo(({
               </button>
             </div>
           </div>
+        </div>
+      ) : padMode === 'custom' ? (
+        <div
+          key="pad-mode-custom"
+          className="w-full max-w-4xl mx-auto flex-1 min-h-[210px] sm:min-h-[236px] rounded-xl overflow-hidden border border-white/10 relative touch-none"
+        >
+          {customControlContent}
         </div>
       ) : (
         /* Laptop-style Kempston Mouse Touchpad + Number Row + 50/50 split LMB/RMB bottom buttons */

@@ -31,13 +31,47 @@ import {
   triggerDiskDownload,
   upsertSessionDiskHistory,
 } from './emulator/diskStorage';
-import { TopBar } from './components/TopBar';
+import { TopBar, FullscreenOverlayMode } from './components/TopBar';
 import { SpectrumScreen } from './components/SpectrumScreen';
-import { SpectrumKeyboard, CONTROL_BG_STYLE, preloadControlGraphics } from './components/SpectrumKeyboard';
+import {
+  SpectrumKeyboard,
+  CONTROL_BG_STYLE,
+  preloadControlGraphics,
+  PadMode,
+} from './components/SpectrumKeyboard';
+import { CustomEditToolbar, CustomSelection } from './components/CustomEditToolbar';
+import { CustomControlsOverlay } from './components/CustomControlsOverlay';
+import { SpectrumKeyPicker } from './components/SpectrumKeyPicker';
+import { GamepadCalibrationModal } from './components/GamepadCalibrationModal';
 import { GamesModal } from './components/GamesModal';
 import { SettingsModal, EmulatorSettings } from './components/SettingsModal';
 import { SaveStatesModal } from './components/SaveStatesModal';
 import { loadEmulatorSettings, saveEmulatorSettings } from './emulator/settingsStorage';
+import {
+  clampPct,
+  ControlButtonSize,
+  ControlTarget,
+  createDefaultStickConfig,
+  createProfile,
+  CustomButtonConfig,
+  CustomProfilesState,
+  deleteProfile,
+  getActiveProfile,
+  getTargetDisplayLabel,
+  JoyStatePatch,
+  loadCustomProfiles,
+  renameProfile,
+  saveCustomProfiles,
+  StickDirection,
+  updateActiveProfile,
+} from './emulator/customProfiles';
+import {
+  clearGamepadCalibration,
+  GamepadCalibrationProfile,
+  loadGamepadCalibration,
+  saveGamepadCalibration,
+} from './emulator/gamepadCalibration';
+import { PhysicalGamepadSink, PhysicalGamepadTracker } from './emulator/physicalGamepad';
 import {
   SaveStateMeta,
   SaveStateSlot,
@@ -81,6 +115,17 @@ type DriveMountSource =
   | { kind: 'external' }
   | { kind: 'blank' }
   | { kind: 'saved'; id: string; name: string; createdAt: number };
+
+type CustomPickerContext =
+  | { kind: 'button'; buttonId: string }
+  | { kind: 'stickDir'; dir: StickDirection };
+
+const STICK_DIR_TITLES: Record<StickDirection, string> = {
+  up: 'Стик: Вверх',
+  down: 'Стик: Вниз',
+  left: 'Стик: Влево',
+  right: 'Стик: Вправо',
+};
 
 function detectTouchDevice(): boolean {
   if (typeof window === 'undefined') return false;
@@ -133,14 +178,47 @@ export default function App() {
     openNonce: 0,
     initialGame: null,
   });
+  const rootRef = useRef<HTMLElement | null>(null);
+  const wasNativeFsRef = useRef(false);
+
   const [diskArchivePicker, setDiskArchivePicker] = useState<{
     drive: 0 | 1;
     archiveName: string;
     files: ExtractedEntry[];
   } | null>(null);
 
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const [fullscreenOverlayHidden, setFullscreenOverlayHidden] = useState(false);
+  const [padMode, setPadMode] = useState<PadMode>('qwerty');
+  const [customProfilesState, setCustomProfilesState] = useState<CustomProfilesState>(() =>
+    loadCustomProfiles()
+  );
+  const [customEditMode, setCustomEditMode] = useState(false);
+  const [customEditDragging, setCustomEditDragging] = useState(false);
+  const [fullscreenToolbarDock, setFullscreenToolbarDock] = useState<'top' | 'bottom'>('top');
+  const [customSelection, setCustomSelection] = useState<CustomSelection>(null);
+  const [customPickerContext, setCustomPickerContext] = useState<CustomPickerContext | null>(null);
+  const [calibrationOpen, setCalibrationOpen] = useState(false);
+  const [gamepadCalibration, setGamepadCalibration] = useState<GamepadCalibrationProfile | null>(() =>
+    loadGamepadCalibration()
+  );
+
+  const customJoyMaskRef = useRef(0);
+  const gamepadTrackerRef = useRef<PhysicalGamepadTracker | null>(null);
+  if (!gamepadTrackerRef.current) {
+    gamepadTrackerRef.current = new PhysicalGamepadTracker();
+    gamepadTrackerRef.current.setCalibration(gamepadCalibration);
+  }
+  const gamepadSinkRef = useRef<PhysicalGamepadSink | null>(null);
+
   // Refs synced with latest state so the RAF loop never restarts or allocates closures
-  const anyModalOpen = gamesOpen || settingsOpen || saveStatesOpen || diskArchivePicker !== null;
+  const anyModalOpen =
+    gamesOpen ||
+    settingsOpen ||
+    saveStatesOpen ||
+    diskArchivePicker !== null ||
+    calibrationOpen ||
+    customPickerContext !== null;
   const pausedRef = useRef(paused);
   pausedRef.current = paused;
   const settingsRef = useRef(settings);
@@ -182,6 +260,39 @@ export default function App() {
   const unlockAudio = useCallback(() => {
     if (!settingsRef.current.soundEnabled) return;
     beeperRef.current?.start();
+  }, []);
+
+  if (!gamepadSinkRef.current) {
+    gamepadSinkRef.current = {
+      setJoystickMask: (mask5: number) =>
+        spectrumRef.current?.keyboard.setHardwareJoystickMask(mask5),
+      setKey: (keyId: string, isDown: boolean) =>
+        spectrumRef.current?.keyboard.setHardwareKey(keyId, isDown),
+      setMouseButtons: (left?: boolean, right?: boolean) => {
+        const kb = spectrumRef.current?.keyboard;
+        if (!kb) return;
+        if (left !== undefined) kb.setKempstonMouseButton(0, left);
+        if (right !== undefined) kb.setKempstonMouseButton(1, right);
+      },
+      onAnyPress: unlockAudio,
+    };
+  }
+
+  useEffect(() => {
+    const onFsChange = () => {
+      const active = Boolean(document.fullscreenElement);
+      if (active) {
+        wasNativeFsRef.current = true;
+        setIsFullscreen(true);
+      } else if (wasNativeFsRef.current) {
+        wasNativeFsRef.current = false;
+        setIsFullscreen(false);
+      }
+    };
+    document.addEventListener('fullscreenchange', onFsChange);
+    return () => {
+      document.removeEventListener('fullscreenchange', onFsChange);
+    };
   }, []);
 
   const driveReadingRef = useRef<[boolean, boolean]>([false, false]);
@@ -315,6 +426,13 @@ export default function App() {
     beeper.setMuted(!settings.soundEnabled || paused || anyModalOpen, !settings.soundEnabled);
     if (paused || anyModalOpen) {
       speccy.keyboard.releaseAllPhysical();
+      if (gamepadSinkRef.current) {
+        gamepadTrackerRef.current?.releaseAll(gamepadSinkRef.current);
+      }
+      if (customJoyMaskRef.current !== 0) {
+        customJoyMaskRef.current = 0;
+        speccy.keyboard.setCustomJoystickMask(0);
+      }
     }
   }, [settings, paused, anyModalOpen]);
 
@@ -409,10 +527,12 @@ export default function App() {
 
         if (
           hardwareGamepadActiveRef.current &&
+          gamepadTrackerRef.current &&
+          gamepadSinkRef.current &&
           typeof navigator !== 'undefined' &&
           typeof navigator.getGamepads === 'function'
         ) {
-          speccy.keyboard.pollHardwareGamepads(navigator.getGamepads());
+          gamepadTrackerRef.current.poll(navigator.getGamepads(), gamepadSinkRef.current);
         }
 
         const needPrevRaw = settingsRef.current.gigascreenMode !== 'off';
@@ -476,6 +596,9 @@ export default function App() {
         }
         beeper.setMuted(true, true);
         speccy.keyboard.releaseAllPhysical();
+        if (gamepadSinkRef.current) {
+          gamepadTrackerRef.current?.releaseAll(gamepadSinkRef.current);
+        }
       } else {
         beeper.setMuted(!settingsRef.current.soundEnabled || loopSleepingRef.current, !settingsRef.current.soundEnabled);
         startLoop();
@@ -520,8 +643,10 @@ export default function App() {
         }
       }
       hardwareGamepadActiveRef.current = active;
-      if (!active) {
-        speccy.keyboard.pollHardwareGamepads(null);
+      if (!active && gamepadSinkRef.current) {
+        gamepadTrackerRef.current?.releaseAll(gamepadSinkRef.current);
+      } else if (!active) {
+        speccy.keyboard.setHardwareJoystickMask(0);
       }
     };
 
@@ -565,11 +690,16 @@ export default function App() {
     const speccy = spectrumRef.current!;
 
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && (gamesOpen || settingsOpen || saveStatesOpen || diskArchivePicker !== null)) {
+      if (
+        e.key === 'Escape' &&
+        customPickerContext === null &&
+        (gamesOpen || settingsOpen || saveStatesOpen || diskArchivePicker !== null || calibrationOpen)
+      ) {
         setGamesOpen(false);
         setSettingsOpen(false);
         setSaveStatesOpen(false);
         setDiskArchivePicker(null);
+        setCalibrationOpen(false);
         return;
       }
       if (modalOpenRef.current) return;
@@ -605,7 +735,15 @@ export default function App() {
       window.removeEventListener('keyup', onKeyUp);
       window.removeEventListener('blur', onBlur);
     };
-  }, [gamesOpen, settingsOpen, saveStatesOpen, diskArchivePicker, unlockAudio]);
+  }, [
+    gamesOpen,
+    settingsOpen,
+    saveStatesOpen,
+    diskArchivePicker,
+    calibrationOpen,
+    customPickerContext,
+    unlockAudio,
+  ]);
 
   const handleSelectMachine = useCallback(
     (id: MachineId) => {
@@ -1125,15 +1263,362 @@ export default function App() {
     });
   }, []);
 
+  const handleToggleFullscreen = useCallback(async () => {
+    unlockAudio();
+    const doc = document as Document & {
+      webkitExitFullscreen?: () => Promise<void> | void;
+      webkitFullscreenElement?: Element | null;
+    };
+    const fsElement = doc.fullscreenElement || doc.webkitFullscreenElement;
+    if (fsElement) {
+      try {
+        if (doc.exitFullscreen) await doc.exitFullscreen();
+        else if (doc.webkitExitFullscreen) await doc.webkitExitFullscreen();
+      } catch {
+        // Ignore and still clear fallback state below
+      }
+      wasNativeFsRef.current = false;
+      setIsFullscreen(false);
+      return;
+    }
+
+    if (isFullscreen) {
+      setIsFullscreen(false);
+      return;
+    }
+
+    const target = rootRef.current as (HTMLElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    }) | null;
+    try {
+      if (target?.requestFullscreen) {
+        await target.requestFullscreen();
+        wasNativeFsRef.current = true;
+        setIsFullscreen(true);
+        return;
+      }
+      if (target?.webkitRequestFullscreen) {
+        await target.webkitRequestFullscreen();
+        wasNativeFsRef.current = true;
+        setIsFullscreen(true);
+        return;
+      }
+    } catch {
+      // Fall back to full-viewport layout inside iframe/iOS Safari
+    }
+    wasNativeFsRef.current = false;
+    setIsFullscreen(true);
+  }, [isFullscreen, unlockAudio]);
+
+  const fullscreenOverlayMode: FullscreenOverlayMode = fullscreenOverlayHidden ? 'hidden' : padMode;
+
+  const handleChangeFullscreenOverlayMode = useCallback((mode: FullscreenOverlayMode) => {
+    if (mode === 'hidden') {
+      setFullscreenOverlayHidden(true);
+      setCustomEditMode(false);
+      setCustomSelection(null);
+    } else {
+      setFullscreenOverlayHidden(false);
+      setPadMode(mode);
+      if (mode !== 'custom') {
+        setCustomEditMode(false);
+        setCustomSelection(null);
+      }
+    }
+  }, []);
+
+  const handleChangePadMode = useCallback((nextMode: PadMode) => {
+    setPadMode(nextMode);
+    setFullscreenOverlayHidden(false);
+    if (nextMode !== 'custom') {
+      setCustomEditMode(false);
+      setCustomSelection(null);
+    }
+  }, []);
+
+  // ---- Custom Controls Profile CRUD & Input Handlers ----
+  const activeCustomProfile = useMemo(
+    () => getActiveProfile(customProfilesState),
+    [customProfilesState]
+  );
+
+  const commitCustomProfiles = useCallback(
+    (updater: (prev: CustomProfilesState) => CustomProfilesState) => {
+      setCustomProfilesState((prev) => {
+        const next = updater(prev);
+        saveCustomProfiles(next);
+        return next;
+      });
+    },
+    []
+  );
+
+  const updateActiveCustomProfile = useCallback(
+    (updater: (p: ReturnType<typeof getActiveProfile>) => ReturnType<typeof getActiveProfile>) => {
+      commitCustomProfiles((prev) => updateActiveProfile(prev, updater));
+    },
+    [commitCustomProfiles]
+  );
+
+  const handleToggleCustomEdit = useCallback(() => {
+    setFullscreenOverlayHidden(false);
+    setPadMode('custom');
+    setCustomEditMode((prev) => {
+      if (prev) {
+        setCustomSelection(null);
+      }
+      return !prev;
+    });
+  }, []);
+
+  const handleSelectCustomProfile = useCallback(
+    (profileId: string) => {
+      commitCustomProfiles((prev) => ({ ...prev, activeProfileId: profileId }));
+      setCustomSelection(null);
+    },
+    [commitCustomProfiles]
+  );
+
+  const handleCreateCustomProfile = useCallback(
+    (name: string) => {
+      commitCustomProfiles((prev) => createProfile(prev, name));
+      setCustomSelection(null);
+      showStatus(`Создан профиль «${name}»`);
+    },
+    [commitCustomProfiles, showStatus]
+  );
+
+  const handleRenameCustomProfile = useCallback(
+    (name: string) => {
+      commitCustomProfiles((prev) => renameProfile(prev, prev.activeProfileId, name));
+    },
+    [commitCustomProfiles]
+  );
+
+  const handleDeleteCustomProfile = useCallback(() => {
+    commitCustomProfiles((prev) => deleteProfile(prev, prev.activeProfileId));
+    setCustomSelection(null);
+  }, [commitCustomProfiles]);
+
+  const handleAddCustomButton = useCallback(() => {
+    const newId =
+      typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+        ? `btn_${crypto.randomUUID().slice(0, 8)}`
+        : `btn_${Date.now().toString(36)}`;
+    const count = activeCustomProfile.buttons.length;
+    const xPct = clampPct(30 + ((count * 13) % 46), 8, 92);
+    const yPct = clampPct(34 + ((count * 17) % 36), 12, 86);
+    const nextBtn: CustomButtonConfig = {
+      id: newId,
+      target: { kind: 'key', id: 'SPACE' },
+      xPct,
+      yPct,
+      size: 'md',
+    };
+    updateActiveCustomProfile((p) => ({ ...p, buttons: [...p.buttons, nextBtn] }));
+    setCustomSelection({ kind: 'button', id: newId });
+    setCustomPickerContext({ kind: 'button', buttonId: newId });
+  }, [activeCustomProfile.buttons.length, updateActiveCustomProfile]);
+
+  const handleAddCustomMouseButton = useCallback(
+    (button: 'left' | 'right') => {
+      const newId =
+        typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function'
+          ? `btn_${crypto.randomUUID().slice(0, 8)}`
+          : `btn_${Date.now().toString(36)}`;
+      const count = activeCustomProfile.buttons.length;
+      const xPct = clampPct(30 + ((count * 13) % 46), 8, 92);
+      const yPct = clampPct(34 + ((count * 17) % 36), 12, 86);
+      const nextBtn: CustomButtonConfig = {
+        id: newId,
+        target: { kind: 'mouse', button },
+        xPct,
+        yPct,
+        size: 'md',
+      };
+      updateActiveCustomProfile((p) => ({ ...p, buttons: [...p.buttons, nextBtn] }));
+      setCustomSelection({ kind: 'button', id: newId });
+    },
+    [activeCustomProfile.buttons.length, updateActiveCustomProfile]
+  );
+
+  const handleAddCustomStick = useCallback(() => {
+    updateActiveCustomProfile((p) =>
+      p.stick ? p : { ...p, stick: createDefaultStickConfig() }
+    );
+    setCustomSelection({ kind: 'stick' });
+  }, [updateActiveCustomProfile]);
+
+  const handleDeleteSelectedCustom = useCallback(() => {
+    if (!customSelection) return;
+    if (customSelection.kind === 'button') {
+      const targetId = customSelection.id;
+      updateActiveCustomProfile((p) => ({
+        ...p,
+        buttons: p.buttons.filter((b) => b.id !== targetId),
+      }));
+    } else if (customSelection.kind === 'stick') {
+      updateActiveCustomProfile((p) => ({ ...p, stick: null }));
+    }
+    setCustomSelection(null);
+  }, [customSelection, updateActiveCustomProfile]);
+
+  const handleChangeSelectedCustomSize = useCallback(
+    (size: ControlButtonSize) => {
+      if (!customSelection) return;
+      if (customSelection.kind === 'button') {
+        const targetId = customSelection.id;
+        updateActiveCustomProfile((p) => ({
+          ...p,
+          buttons: p.buttons.map((b) => (b.id === targetId ? { ...b, size } : b)),
+        }));
+      } else if (customSelection.kind === 'stick') {
+        updateActiveCustomProfile((p) =>
+          p.stick ? { ...p, stick: { ...p.stick, size } } : p
+        );
+      }
+    },
+    [customSelection, updateActiveCustomProfile]
+  );
+
+  const handleMoveCustomButton = useCallback(
+    (buttonId: string, xPct: number, yPct: number) => {
+      updateActiveCustomProfile((p) => ({
+        ...p,
+        buttons: p.buttons.map((b) => (b.id === buttonId ? { ...b, xPct, yPct } : b)),
+      }));
+    },
+    [updateActiveCustomProfile]
+  );
+
+  const handleMoveCustomStick = useCallback(
+    (xPct: number, yPct: number) => {
+      updateActiveCustomProfile((p) =>
+        p.stick ? { ...p, stick: { ...p.stick, xPct, yPct } } : p
+      );
+    },
+    [updateActiveCustomProfile]
+  );
+
+  const handleCustomKeyEvent = useCallback((id: string, down: boolean) => {
+    spectrumRef.current?.keyboard.setCustomKey(id, down);
+  }, []);
+
+  const handleCustomJoystickChange = useCallback((patch: JoyStatePatch) => {
+    let next = customJoyMaskRef.current;
+    if (patch.right !== undefined) next = patch.right ? (next | (1 << 0)) : (next & ~(1 << 0));
+    if (patch.left !== undefined) next = patch.left ? (next | (1 << 1)) : (next & ~(1 << 1));
+    if (patch.down !== undefined) next = patch.down ? (next | (1 << 2)) : (next & ~(1 << 2));
+    if (patch.up !== undefined) next = patch.up ? (next | (1 << 3)) : (next & ~(1 << 3));
+    if (patch.fire !== undefined) next = patch.fire ? (next | (1 << 4)) : (next & ~(1 << 4));
+    if (next !== customJoyMaskRef.current) {
+      customJoyMaskRef.current = next;
+      spectrumRef.current?.keyboard.setCustomJoystickMask(next);
+    }
+  }, []);
+
+  const handleCustomMouseMove = useCallback((dx: number, dy: number) => {
+    spectrumRef.current?.keyboard.moveKempstonMouse(dx, dy);
+  }, []);
+
+  const handleCustomMouseButton = useCallback((left?: boolean, right?: boolean) => {
+    const kb = spectrumRef.current?.keyboard;
+    if (!kb) return;
+    if (left !== undefined) kb.setKempstonMouseButton(0, left);
+    if (right !== undefined) kb.setKempstonMouseButton(1, right);
+  }, []);
+
+  const handleOpenButtonPicker = useCallback((buttonId: string) => {
+    setCustomPickerContext({ kind: 'button', buttonId });
+  }, []);
+
+  const handleOpenStickDirPicker = useCallback((dir: StickDirection) => {
+    setCustomPickerContext({ kind: 'stickDir', dir });
+  }, []);
+
+  const handleDoneCustomEdit = useCallback(() => {
+    setCustomEditMode(false);
+    setCustomEditDragging(false);
+    setCustomSelection(null);
+  }, []);
+
+  const handleToggleFullscreenDock = useCallback(() => {
+    setFullscreenToolbarDock((prev) => (prev === 'top' ? 'bottom' : 'top'));
+  }, []);
+
+  // ---- Physical Gamepad Calibration Handlers ----
+  const handleOpenGamepadCalibration = useCallback(() => {
+    setSettingsOpen(false);
+    setCalibrationOpen(true);
+  }, []);
+
+  const handleSaveGamepadCalibration = useCallback(
+    (profile: GamepadCalibrationProfile) => {
+      saveGamepadCalibration(profile);
+      setGamepadCalibration(profile);
+      gamepadTrackerRef.current?.setCalibration(profile);
+      showStatus('Калибровка геймпада сохранена');
+    },
+    [showStatus]
+  );
+
+  const handleResetGamepadCalibration = useCallback(() => {
+    clearGamepadCalibration();
+    setGamepadCalibration(null);
+    gamepadTrackerRef.current?.setCalibration(null);
+    showStatus('Настройки геймпада сброшены');
+  }, [showStatus]);
+
   const showKeyboard =
     settings.keyboardMode === 'show' ||
     (settings.keyboardMode === 'auto' && isTouchEnv);
 
+  const showCustomEditorToolbar = customEditMode && padMode === 'custom';
+
+  const customEditToolbarNode = showCustomEditorToolbar ? (
+    <CustomEditToolbar
+      profilesState={customProfilesState}
+      activeProfile={activeCustomProfile}
+      selection={customSelection}
+      fullscreenOverlay={isFullscreen}
+      fullscreenDock={fullscreenToolbarDock}
+      onToggleFullscreenDock={handleToggleFullscreenDock}
+      onSelectProfile={handleSelectCustomProfile}
+      onCreateProfile={handleCreateCustomProfile}
+      onRenameProfile={handleRenameCustomProfile}
+      onDeleteProfile={handleDeleteCustomProfile}
+      onAddButton={handleAddCustomButton}
+      onAddMouseButton={handleAddCustomMouseButton}
+      onAddStick={handleAddCustomStick}
+      onDeleteSelected={handleDeleteSelectedCustom}
+      onOpenButtonPicker={handleOpenButtonPicker}
+      onOpenStickDirPicker={handleOpenStickDirPicker}
+      onChangeSelectedSize={handleChangeSelectedCustomSize}
+      onDone={handleDoneCustomEdit}
+    />
+  ) : null;
+
+  const pickerButton =
+    customPickerContext?.kind === 'button'
+      ? activeCustomProfile.buttons.find((b) => b.id === customPickerContext.buttonId) ?? null
+      : null;
+
+  const pickerStickTarget =
+    customPickerContext?.kind === 'stickDir' && activeCustomProfile.stick
+      ? activeCustomProfile.stick[customPickerContext.dir]
+      : null;
+
   return (
     <main
+      ref={rootRef}
       onPointerDownCapture={unlockAudio}
-      className="h-dvh w-screen overflow-hidden bg-[#0e0f12] flex flex-col"
+      className={
+        isFullscreen
+          ? 'h-dvh w-screen overflow-hidden bg-black flex flex-row'
+          : 'h-dvh w-screen overflow-hidden bg-[#0e0f12] flex flex-col'
+      }
       data-testid="emulator-root"
+      data-fullscreen={isFullscreen ? 'true' : 'false'}
       data-keyboard-visible={showKeyboard ? 'true' : 'false'}
       data-machine-id={machineId}
     >
@@ -1146,6 +1631,12 @@ export default function App() {
         driveReading={driveReading}
         savedDisks={savedDisks}
         sessionDiskHistory={sessionDiskHistory}
+        isFullscreen={isFullscreen}
+        fullscreenOverlayMode={fullscreenOverlayMode}
+        customEditMode={customEditMode}
+        onToggleFullscreen={handleToggleFullscreen}
+        onChangeFullscreenOverlayMode={handleChangeFullscreenOverlayMode}
+        onToggleCustomEditMode={handleToggleCustomEdit}
         onSelectMachine={handleSelectMachine}
         onInsertDisk={handleInsertDisk}
         onInsertBlankDisk={handleInsertBlankDisk}
@@ -1168,27 +1659,117 @@ export default function App() {
       />
 
       <div
-        className="flex-1 min-h-0 w-full flex flex-col overflow-hidden"
-        style={!isTouchEnv ? CONTROL_BG_STYLE : undefined}
+        className={
+          isFullscreen
+            ? 'relative flex-1 min-w-0 h-full bg-black overflow-hidden flex flex-col'
+            : 'flex-1 min-h-0 w-full flex flex-col overflow-hidden'
+        }
+        style={!isFullscreen && !isTouchEnv ? CONTROL_BG_STYLE : undefined}
       >
-        <SpectrumScreen
-          canvasRef={canvasRef}
-          keyboard={spectrumRef.current.keyboard}
-          scanlines={settings.scanlines}
-          borderMode={settings.borderMode}
-          screenScale={settings.screenScale}
-          paused={paused}
-          modalOpen={anyModalOpen}
-          showKeyboard={showKeyboard}
-          statusBanner={statusBanner}
-          onUnlockAudio={unlockAudio}
-        />
+        <div
+          className={
+            !isFullscreen && showKeyboard
+              ? 'relative flex-none sm:flex-1 min-h-0 w-full overflow-hidden flex flex-col'
+              : 'relative flex-1 min-h-0 w-full overflow-hidden flex flex-col'
+          }
+        >
+          <SpectrumScreen
+            canvasRef={canvasRef}
+            keyboard={spectrumRef.current.keyboard}
+            scanlines={settings.scanlines}
+            borderMode={settings.borderMode}
+            screenScale={settings.screenScale}
+            paused={paused}
+            modalOpen={anyModalOpen}
+            showKeyboard={showKeyboard}
+            fullscreen={isFullscreen}
+            statusBanner={statusBanner}
+            onUnlockAudio={unlockAudio}
+          />
 
-        {showKeyboard && (
+          {isFullscreen && !fullscreenOverlayHidden && (
+            <div className="absolute inset-0 z-20 pointer-events-none">
+              {padMode === 'custom' ? (
+                <CustomControlsOverlay
+                  profile={activeCustomProfile}
+                  editMode={customEditMode}
+                  selection={customSelection}
+                  fullscreenOverlay
+                  onSelect={setCustomSelection}
+                  onOpenButtonPicker={handleOpenButtonPicker}
+                  onMoveButton={handleMoveCustomButton}
+                  onMoveStick={handleMoveCustomStick}
+                  onKeyEvent={handleCustomKeyEvent}
+                  onJoystickChange={handleCustomJoystickChange}
+                  onMouseMove={handleCustomMouseMove}
+                  onMouseButton={handleCustomMouseButton}
+                  onUserInteract={unlockAudio}
+                  onEditDraggingChange={setCustomEditDragging}
+                />
+              ) : (
+                <SpectrumKeyboard
+                  keyboard={spectrumRef.current.keyboard}
+                  onUnlockAudio={unlockAudio}
+                  fullscreenOverlay
+                  padMode={padMode}
+                  onChangePadMode={handleChangePadMode}
+                  activeGameKey={activeGameKey ?? activeGameTitle ?? diskNames[0] ?? null}
+                  fallbackGameKey={isVersionScoped ? null : (activeGameTitle ?? diskNames[0] ?? null)}
+                  activeGameLabel={activeGameTitle ?? diskNames[0] ?? null}
+                  joystickMode={settings.joystickMode}
+                  keyboardLayout={settings.keyboardLayout}
+                  onToggleKeyboardLayout={handleToggleKeyboardLayout}
+                />
+              )}
+            </div>
+          )}
+
+          {customEditToolbarNode && (
+            <div
+              className={
+                isFullscreen
+                  ? `absolute ${fullscreenToolbarDock === 'bottom' ? 'bottom-0' : 'top-0'} inset-x-0 z-30 shadow-2xl transition-opacity duration-150 ${
+                      customEditDragging ? 'opacity-20 pointer-events-none' : 'pointer-events-auto'
+                    }`
+                  : 'absolute bottom-0 inset-x-0 z-30 pointer-events-none px-1.5 flex justify-center'
+              }
+            >
+              {isFullscreen ? (
+                customEditToolbarNode
+              ) : (
+                <div className="w-full max-w-4xl pointer-events-auto rounded-t-xl overflow-hidden border border-b-0 border-white/15 shadow-2xl">
+                  {customEditToolbarNode}
+                </div>
+              )}
+            </div>
+          )}
+        </div>
+
+        {!isFullscreen && showKeyboard && (
           <SpectrumKeyboard
             keyboard={spectrumRef.current.keyboard}
             onUnlockAudio={unlockAudio}
             transparentBackground={!isTouchEnv}
+            padMode={padMode}
+            onChangePadMode={handleChangePadMode}
+            customEditMode={customEditMode}
+            onToggleCustomEditMode={handleToggleCustomEdit}
+            customControlContent={
+              <CustomControlsOverlay
+                profile={activeCustomProfile}
+                editMode={customEditMode}
+                selection={customSelection}
+                onSelect={setCustomSelection}
+                onOpenButtonPicker={handleOpenButtonPicker}
+                onMoveButton={handleMoveCustomButton}
+                onMoveStick={handleMoveCustomStick}
+                onKeyEvent={handleCustomKeyEvent}
+                onJoystickChange={handleCustomJoystickChange}
+                onMouseMove={handleCustomMouseMove}
+                onMouseButton={handleCustomMouseButton}
+                onUserInteract={unlockAudio}
+              />
+            }
             activeGameKey={activeGameKey ?? activeGameTitle ?? diskNames[0] ?? null}
             fallbackGameKey={isVersionScoped ? null : (activeGameTitle ?? diskNames[0] ?? null)}
             activeGameLabel={activeGameTitle ?? diskNames[0] ?? null}
@@ -1233,9 +1814,63 @@ export default function App() {
       <SettingsModal
         open={settingsOpen}
         settings={settings}
+        gamepadCalibration={gamepadCalibration}
+        onOpenGamepadCalibration={handleOpenGamepadCalibration}
+        onResetGamepadCalibration={handleResetGamepadCalibration}
         onChange={handleSettingsChange}
         onClose={handleCloseSettings}
       />
+
+      <GamepadCalibrationModal
+        open={calibrationOpen}
+        overlayOnly={isFullscreen}
+        existingCalibration={gamepadCalibration}
+        onSave={handleSaveGamepadCalibration}
+        onResetToDefault={handleResetGamepadCalibration}
+        onClose={() => setCalibrationOpen(false)}
+      />
+
+      {pickerButton && (
+        <SpectrumKeyPicker
+          title={`Кнопка: ${getTargetDisplayLabel(pickerButton.target, pickerButton.label)}`}
+          currentTarget={pickerButton.target}
+          showSizeSelector
+          currentSize={pickerButton.size}
+          onChangeSize={(size) =>
+            updateActiveCustomProfile((p) => ({
+              ...p,
+              buttons: p.buttons.map((b) =>
+                b.id === pickerButton.id ? { ...b, size } : b
+              ),
+            }))
+          }
+          keyboardLayout={settings.keyboardLayout}
+          onSelectTarget={(target: ControlTarget) =>
+            updateActiveCustomProfile((p) => ({
+              ...p,
+              buttons: p.buttons.map((b) =>
+                b.id === pickerButton.id ? { ...b, target, label: undefined } : b
+              ),
+            }))
+          }
+          onClose={() => setCustomPickerContext(null)}
+        />
+      )}
+
+      {customPickerContext?.kind === 'stickDir' && pickerStickTarget && (
+        <SpectrumKeyPicker
+          title={STICK_DIR_TITLES[customPickerContext.dir]}
+          currentTarget={pickerStickTarget}
+          keyboardLayout={settings.keyboardLayout}
+          onSelectTarget={(target: ControlTarget) => {
+            const dir = customPickerContext.dir;
+            updateActiveCustomProfile((p) =>
+              p.stick ? { ...p, stick: { ...p.stick, [dir]: target } } : p
+            );
+          }}
+          onClose={() => setCustomPickerContext(null)}
+        />
+      )}
 
       {diskArchivePicker && (
         <div
