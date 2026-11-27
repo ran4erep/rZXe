@@ -18,6 +18,7 @@ import {
 import { shouldUnzipEntry } from './archiveExtractor';
 
 export const ZXART_DIRECT_API_BASE = 'https://zxart.ee/api';
+export const ZXART_PROXY_BASE = 'https://rzxe-proxy.vercel.app/';
 
 const ALLOWED_ORDERS = new Set<ZxArtSortOrder>(['votes,desc', 'year,desc', 'title,asc']);
 
@@ -28,12 +29,6 @@ export interface ZxArtDirectGamesPage {
   nextStart: number;
   hasMore: boolean;
   games: ZxArtGameSummary[];
-}
-
-export interface ExternalCorsProxySpec {
-  id: string;
-  label: string;
-  buildUrl: (targetUrl: string) => string;
 }
 
 function encodeRawPathChars(url: string): string {
@@ -61,7 +56,7 @@ export function normalizeZxArtDownloadUrl(fileUrl: string): string {
 
 /**
  * Extracts canonical ID-only URL (e.g. `https://zxart.ee/releasefile/id:598761/`)
- * as a clean fallback when filenames contain special characters that strict proxies choke on.
+ * as a clean fallback when filenames contain special characters.
  */
 export function buildCanonicalZxArtDownloadUrl(fileUrl: string): string | null {
   try {
@@ -78,40 +73,9 @@ export function buildCanonicalZxArtDownloadUrl(fileUrl: string): string | null {
   }
 }
 
-/**
- * Free, keyless, binary-safe public CORS proxies used automatically
- * when the app is deployed as pure static files without server.ts.
- */
-export const EXTERNAL_CORS_PROXIES: readonly ExternalCorsProxySpec[] = [
-  {
-    id: 'corsmirror',
-    label: 'corsmirror.com',
-    buildUrl: (targetUrl) =>
-      `https://corsmirror.com/v1?url=${encodeURIComponent(targetUrl)}`,
-  },
-  {
-    id: 'isteed',
-    label: 'cors.isteed.cc',
-    buildUrl: (targetUrl) => `https://cors.isteed.cc/${encodeRawPathChars(targetUrl)}`,
-  },
-  {
-    id: 'allorigins-hexlet',
-    label: 'allorigins.hexlet.app',
-    buildUrl: (targetUrl) =>
-      `https://allorigins.hexlet.app/raw?url=${encodeURIComponent(targetUrl)}`,
-  },
-  {
-    id: 'cors-eu-org',
-    label: 'cors.eu.org',
-    buildUrl: (targetUrl) => `https://cors.eu.org/${encodeRawPathChars(targetUrl)}`,
-  },
-  {
-    id: 'allorigins-raw',
-    label: 'api.allorigins.win',
-    buildUrl: (targetUrl) =>
-      `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
-  },
-];
+export function buildZxArtProxyUrl(targetUrl: string): string {
+  return `${ZXART_PROXY_BASE}?url=${encodeURIComponent(normalizeZxArtDownloadUrl(targetUrl))}`;
+}
 
 export function buildZxArtDirectCategoriesUrl(): string {
   return `${ZXART_DIRECT_API_BASE}/action:filter/export:zxProdCategory/language:rus/start:0/limit:300/filter:zxProdCategoryAll/`;
@@ -219,12 +183,6 @@ export function buildZxArtDirectGamesQuery(params: {
   };
 }
 
-export function isJsonContentType(contentType: string | null | undefined): boolean {
-  if (!contentType) return false;
-  const lower = contentType.toLowerCase();
-  return lower.includes('application/json') || lower.includes('+json');
-}
-
 export function isHtmlOrJsonErrorPayload(
   bytes: Uint8Array,
   contentType?: string | null
@@ -242,7 +200,6 @@ export function isHtmlOrJsonErrorPayload(
     }
   }
 
-  // Inspect leading ASCII prefix (skipping UTF-8 BOM or whitespace) without decoding huge binaries
   let pos = 0;
   if (bytes.byteLength >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
     pos = 3;
@@ -280,7 +237,6 @@ export function isHtmlOrJsonErrorPayload(
 
   if (
     lowerHead.startsWith('{"error"') ||
-    lowerHead.startsWith('{"corsfix_error"') ||
     lowerHead.startsWith('{"message"') ||
     lowerHead.startsWith('{"status"') ||
     lowerHead.startsWith('rate limit') ||
@@ -292,117 +248,25 @@ export function isHtmlOrJsonErrorPayload(
   return false;
 }
 
-export function buildExternalProxyDownloadCandidates(
-  targetUrl: string,
-  preferredIndex = 0
-): Array<{ index: number; id: string; label: string; url: string }> {
-  if (!isAllowedZxArtDownloadUrl(targetUrl)) {
-    return [];
-  }
-
-  const normalizedUrl = normalizeZxArtDownloadUrl(targetUrl);
-  const count = EXTERNAL_CORS_PROXIES.length;
-  const start =
-    Number.isInteger(preferredIndex) && preferredIndex >= 0 && preferredIndex < count
-      ? preferredIndex
-      : 0;
-
-  const out: Array<{ index: number; id: string; label: string; url: string }> = [];
-  for (let offset = 0; offset < count; offset++) {
-    const index = (start + offset) % count;
-    const spec = EXTERNAL_CORS_PROXIES[index];
-    out.push({
-      index,
-      id: spec.id,
-      label: spec.label,
-      url: spec.buildUrl(normalizedUrl),
-    });
-  }
-  return out;
-}
-
 // ============================================================================
-// Runtime Browser Fetchers (Direct ZX-Art API + External CORS Proxies Only)
+// Runtime Fetchers via https://rzxe-proxy.vercel.app/
 // ============================================================================
-
-const PROXY_PREF_STORAGE_KEY = 'zxart_proxy_pref_v2';
-const RATE_LIMIT_COOLDOWN_MS = 60_000;
-const TRANSIENT_COOLDOWN_MS = 18_000;
-
-let preferredExternalProxyIndex = 0;
-let stateHydrated = false;
-const PROXY_COOLDOWN_UNTIL = new Map<string, number>();
 
 const DOWNLOADED_FILE_CACHE = new Map<string, Uint8Array>();
 const MAX_CACHED_DOWNLOAD_ENTRIES = 8;
 const MAX_CACHED_DOWNLOAD_ITEM_BYTES = 2 * 1024 * 1024;
 
-function getSafeLocalStorage(): Storage | null {
-  try {
-    if (typeof window !== 'undefined' && window.localStorage) {
-      return window.localStorage;
-    }
-  } catch {
-    // Ignore restricted storage access
-  }
-  return null;
-}
+const API_TIMEOUT_MS = 10_000;
+const PROXY_HEADER_TIMEOUT_MS = 14_000;
+const STREAM_STALL_TIMEOUT_MS = 15_000;
+const ZIP_SELECTIVE_RANGE_MIN_BYTES = 4 * 1024 * 1024;
+const ZIP_RANGE_COALESCE_GAP_BYTES = 64 * 1024;
+const ZIP_RANGE_MAX_SPAN_BYTES = 8 * 1024 * 1024;
 
-function hydrateProxyStateOnce(): void {
-  if (stateHydrated) return;
-  stateHydrated = true;
-
-  const ls = getSafeLocalStorage();
-  if (ls) {
-    try {
-      const savedId = ls.getItem(PROXY_PREF_STORAGE_KEY);
-      if (savedId) {
-        const idx = EXTERNAL_CORS_PROXIES.findIndex((p) => p.id === savedId);
-        if (idx >= 0) {
-          preferredExternalProxyIndex = idx;
-        }
-      }
-    } catch {
-      // Ignore storage read errors
-    }
-  }
-}
-
-function rememberPreferredProxy(index: number, id: string): void {
-  preferredExternalProxyIndex = index;
-  PROXY_COOLDOWN_UNTIL.delete(id);
-  const ls = getSafeLocalStorage();
-  if (ls) {
-    try {
-      ls.setItem(PROXY_PREF_STORAGE_KEY, id);
-    } catch {
-      // Ignore quota errors
-    }
-  }
-}
-
-function markProxyCooldown(id: string, status: number): void {
-  const duration =
-    status === 429 || status === 401 || status === 403
-      ? RATE_LIMIT_COOLDOWN_MS
-      : TRANSIENT_COOLDOWN_MS;
-  PROXY_COOLDOWN_UNTIL.set(id, Date.now() + duration);
-}
+const ZIP_UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
 
 export function resetProxyDiscoveryForTests(): void {
-  preferredExternalProxyIndex = 0;
-  stateHydrated = false;
-  PROXY_COOLDOWN_UNTIL.clear();
   DOWNLOADED_FILE_CACHE.clear();
-
-  const ls = getSafeLocalStorage();
-  if (ls) {
-    try {
-      ls.removeItem(PROXY_PREF_STORAGE_KEY);
-    } catch {
-      // Ignore
-    }
-  }
 }
 
 function combineAbortSignals(
@@ -450,8 +314,6 @@ function sleepAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   });
 }
 
-const DIRECT_API_TIMEOUT_MS = 9_500;
-
 async function fetchJsonViaSingleAttempt(
   url: string,
   timeoutMs: number,
@@ -473,17 +335,16 @@ async function fetchJsonViaSingleAttempt(
   }
 }
 
-async function fetchJsonDirect(url: string, signal?: AbortSignal): Promise<unknown> {
-  hydrateProxyStateOnce();
+async function fetchJsonViaProxy(url: string, signal?: AbortSignal): Promise<unknown> {
+  const proxiedUrl = buildZxArtProxyUrl(url);
   let lastErr: unknown;
 
-  // Try direct CORS-enabled ZX-Art API (plus 1 quick retry on transient blips)
   for (let attempt = 0; attempt < 2; attempt++) {
     if (signal?.aborted) {
       throw new DOMException('Aborted', 'AbortError');
     }
     try {
-      return await fetchJsonViaSingleAttempt(url, DIRECT_API_TIMEOUT_MS, signal);
+      return await fetchJsonViaSingleAttempt(proxiedUrl, API_TIMEOUT_MS, signal);
     } catch (err) {
       if (signal?.aborted) throw err;
       lastErr = err;
@@ -493,39 +354,11 @@ async function fetchJsonDirect(url: string, signal?: AbortSignal): Promise<unkno
     }
   }
 
-  // Last-resort JSON fallback through healthy external CORS proxies if direct zxart.ee fails
-  const now = Date.now();
-  const proxySpecs = selectOrderedProxyCandidates(
-    EXTERNAL_CORS_PROXIES.map((spec, index) => ({
-      index,
-      id: spec.id,
-      label: spec.label,
-      url: spec.buildUrl(url),
-    })),
-    now
-  );
-
-  for (let i = 0; i < Math.min(3, proxySpecs.length); i++) {
-    if (signal?.aborted) {
-      throw new DOMException('Aborted', 'AbortError');
-    }
-    const spec = proxySpecs[i];
-    try {
-      const json = await fetchJsonViaSingleAttempt(spec.url, 6_500, signal);
-      if (json && typeof json === 'object' && 'responseData' in (json as Record<string, unknown>)) {
-        rememberPreferredProxy(spec.index, spec.id);
-        return json;
-      }
-    } catch (err) {
-      if (signal?.aborted) throw err;
-    }
-  }
-
   throw lastErr instanceof Error ? lastErr : new Error('Не удалось загрузить данные с zxart.ee');
 }
 
 export async function fetchZxArtCategoriesSmart(signal?: AbortSignal): Promise<ZxArtCategory[]> {
-  const rawJson = await fetchJsonDirect(buildZxArtDirectCategoriesUrl(), signal);
+  const rawJson = await fetchJsonViaProxy(buildZxArtDirectCategoriesUrl(), signal);
   return parseZxArtCategoriesResponse(rawJson);
 }
 
@@ -542,12 +375,12 @@ export async function fetchZxArtGamesSmart(
   const q = buildZxArtDirectGamesQuery(params);
 
   const [prodSettled, relSearchSettled] = await Promise.allSettled([
-    fetchJsonDirect(q.prodsUrl, signal) as Promise<{
+    fetchJsonViaProxy(q.prodsUrl, signal) as Promise<{
       totalAmount?: number;
       responseData?: { zxProd?: RawZxProd[] };
     }>,
     q.releaseSearchUrl
-      ? (fetchJsonDirect(q.releaseSearchUrl, signal) as Promise<{
+      ? (fetchJsonViaProxy(q.releaseSearchUrl, signal) as Promise<{
           responseData?: { zxRelease?: RawZxRelease[] };
         }>)
       : Promise.resolve(null),
@@ -593,7 +426,7 @@ export async function fetchZxArtGamesSmart(
     if (missingProdIds.length > 0) {
       try {
         const extraUrl = `${ZXART_DIRECT_API_BASE}/action:filter/export:zxProd/language:rus/start:0/limit:30/filter:zxProdId=${missingProdIds.join(',')}/`;
-        const extraData = (await fetchJsonDirect(extraUrl, signal)) as {
+        const extraData = (await fetchJsonViaProxy(extraUrl, signal)) as {
           responseData?: { zxProd?: RawZxProd[] };
         };
         const extraProds = Array.isArray(extraData.responseData?.zxProd)
@@ -632,7 +465,7 @@ export async function fetchZxArtGamesSmart(
     if (smallReleaseIds.length > 0) {
       try {
         const batchUrl = `${ZXART_DIRECT_API_BASE}/action:filter/export:zxRelease/language:rus/start:0/limit:50/filter:zxReleaseId=${smallReleaseIds.join(',')}/`;
-        const relBatch = (await fetchJsonDirect(batchUrl, signal)) as {
+        const relBatch = (await fetchJsonViaProxy(batchUrl, signal)) as {
           responseData?: { zxRelease?: RawZxRelease[] };
         };
         const fetchedRels = Array.isArray(relBatch.responseData?.zxRelease)
@@ -687,41 +520,8 @@ export async function fetchZxArtReleasesSmart(
   prodId: number,
   signal?: AbortSignal
 ): Promise<ZxArtPlayableRelease[]> {
-  const rawJson = await fetchJsonDirect(buildZxArtDirectReleasesUrl(prodId), signal);
+  const rawJson = await fetchJsonViaProxy(buildZxArtDirectReleasesUrl(prodId), signal);
   return parseZxArtReleasesResponse(rawJson);
-}
-
-const EXTERNAL_PROXY_HEADER_TIMEOUT_MS = 12_000;
-const STREAM_STALL_TIMEOUT_MS = 15_000;
-const ZIP_SELECTIVE_RANGE_MIN_BYTES = 4 * 1024 * 1024;
-const ZIP_RANGE_COALESCE_GAP_BYTES = 64 * 1024;
-const ZIP_RANGE_MAX_SPAN_BYTES = 8 * 1024 * 1024;
-const HEDGE_STAGGER_MS = 700;
-const MAX_CONCURRENT_HEDGES = 3;
-
-const ZIP_UTF8_DECODER = new TextDecoder('utf-8', { fatal: false });
-
-function selectOrderedProxyCandidates<T extends { id: string }>(
-  candidates: readonly T[],
-  nowMs: number,
-  ignoreCooldowns = false
-): T[] {
-  if (ignoreCooldowns || PROXY_COOLDOWN_UNTIL.size === 0) {
-    return [...candidates];
-  }
-  const healthy: T[] = [];
-  const cooling: T[] = [];
-  for (let i = 0; i < candidates.length; i++) {
-    const item = candidates[i];
-    const until = PROXY_COOLDOWN_UNTIL.get(item.id) ?? 0;
-    if (until > nowMs) {
-      cooling.push(item);
-    } else {
-      if (until !== 0) PROXY_COOLDOWN_UNTIL.delete(item.id);
-      healthy.push(item);
-    }
-  }
-  return [...healthy, ...cooling];
 }
 
 function cacheDownloadedFile(fileUrl: string, bytes: Uint8Array): void {
@@ -756,10 +556,7 @@ class HtmlOrJsonProxyError extends Error {
 }
 
 class LargeZipRangeSwitchSignal extends Error {
-  constructor(
-    public readonly totalBytes: number,
-    public readonly firstChunk: Uint8Array
-  ) {
+  constructor(public readonly totalBytes: number) {
     super('Large ZIP detected for selective range fetch');
   }
 }
@@ -771,7 +568,6 @@ async function readResponseStreamWithWatchdog(
   options: {
     stallTimeoutMs: number;
     detectLargeZip: boolean;
-    onValidFirstChunk?: () => void;
   }
 ): Promise<Uint8Array> {
   const hasContentEncoding = Boolean(res.headers.get('content-encoding'));
@@ -786,7 +582,6 @@ async function readResponseStreamWithWatchdog(
     if (isHtmlOrJsonErrorPayload(buf, contentType)) {
       throw new HtmlOrJsonProxyError();
     }
-    options.onValidFirstChunk?.();
     return buf;
   }
 
@@ -845,9 +640,8 @@ async function readResponseStreamWithWatchdog(
           } catch {
             // Ignore cancel errors
           }
-          throw new LargeZipRangeSwitchSignal(expectedLen, value);
+          throw new LargeZipRangeSwitchSignal(expectedLen);
         }
-        options.onValidFirstChunk?.();
       }
 
       if (prealloc !== null) {
@@ -856,7 +650,6 @@ async function readResponseStreamWithWatchdog(
           totalRead += value.byteLength;
           continue;
         }
-        // Fallback if actual decompressed bytes exceed compressed Content-Length
         if (totalRead > 0) {
           chunks.push(prealloc.slice(0, totalRead));
         }
@@ -984,7 +777,6 @@ function parseZipCentralDirectory(
 
   if (pos !== cd.byteLength) return null;
 
-  // Sort a copy by lfhOffset so each entry gets its tight byte upper bound in the archive
   const byOffset = [...entries].sort((a, b) => a.lfhOffset - b.lfhOffset);
   for (let i = 0; i < byOffset.length; i++) {
     const cur = byOffset[i];
@@ -998,7 +790,7 @@ function parseZipCentralDirectory(
 
 interface ByteSpanRequest {
   start: number;
-  end: number; // inclusive
+  end: number;
   entries: ZipCdEntry[];
 }
 
@@ -1028,13 +820,13 @@ function coalesceZipEntrySpans(kept: readonly ZipCdEntry[]): ByteSpanRequest[] {
 }
 
 async function fetchProxyByteRange(
-  candidate: { index: number; id: string; url: string },
+  proxiedUrl: string,
   start: number,
   end: number,
   signal?: AbortSignal
-): Promise<{ status: number; bytes: Uint8Array | null }> {
+): Promise<Uint8Array | null> {
   const expectedLen = end - start + 1;
-  if (expectedLen <= 0) return { status: 0, bytes: null };
+  if (expectedLen <= 0) return null;
 
   const ctrl = new AbortController();
   const onParentAbort = () => ctrl.abort(signal?.reason);
@@ -1044,11 +836,11 @@ async function fetchProxyByteRange(
   }
   const headerTimer = globalThis.setTimeout(
     () => ctrl.abort(new Error('range header timeout')),
-    EXTERNAL_PROXY_HEADER_TIMEOUT_MS
+    PROXY_HEADER_TIMEOUT_MS
   );
 
   try {
-    const res = await fetch(candidate.url, {
+    const res = await fetch(proxiedUrl, {
       signal: ctrl.signal,
       headers: { Range: `bytes=${start}-${end}` },
       referrerPolicy: 'no-referrer',
@@ -1062,10 +854,7 @@ async function fetchProxyByteRange(
       } catch {
         // Ignore cancel errors
       }
-      if (!res.ok) {
-        markProxyCooldown(candidate.id, res.status);
-      }
-      return { status: res.status, bytes: null };
+      return null;
     }
 
     const bytes = await readResponseStreamWithWatchdog(
@@ -1077,14 +866,10 @@ async function fetchProxyByteRange(
         detectLargeZip: false,
       }
     );
-    if (bytes.byteLength !== expectedLen) {
-      return { status: 206, bytes: null };
-    }
-    return { status: 206, bytes };
+    return bytes.byteLength === expectedLen ? bytes : null;
   } catch (err) {
     if (signal?.aborted) throw err;
-    markProxyCooldown(candidate.id, 0);
-    return { status: 0, bytes: null };
+    return null;
   } finally {
     globalThis.clearTimeout(headerTimer);
     if (signal) signal.removeEventListener('abort', onParentAbort);
@@ -1093,28 +878,15 @@ async function fetchProxyByteRange(
 
 async function tryDownloadSelectiveZipViaRange(
   totalBytes: number,
-  candidates: readonly { index: number; id: string; label: string; url: string }[],
+  proxiedUrl: string,
   signal?: AbortSignal
 ): Promise<Uint8Array | null> {
-  if (totalBytes < 22 || candidates.length === 0) return null;
+  if (totalBytes < 22) return null;
 
-  // 1) Fetch tail 64KB to locate ZIP End-Of-Central-Directory (EOCD)
   const tailStart = Math.max(0, totalBytes - 65536);
   const tailEnd = totalBytes - 1;
-  let workingCandidate: { index: number; id: string; label: string; url: string } | null = null;
-  let tailBytes: Uint8Array | null = null;
-
-  for (let i = 0; i < candidates.length; i++) {
-    const cand = candidates[i];
-    const probe = await fetchProxyByteRange(cand, tailStart, tailEnd, signal);
-    if (probe.status === 206 && probe.bytes) {
-      workingCandidate = cand;
-      tailBytes = probe.bytes;
-      break;
-    }
-  }
-
-  if (!workingCandidate || !tailBytes) return null;
+  const tailBytes = await fetchProxyByteRange(proxiedUrl, tailStart, tailEnd, signal);
+  if (!tailBytes) return null;
 
   const eocd = parseZipEocdFromTail(tailBytes);
   if (
@@ -1126,23 +898,6 @@ async function tryDownloadSelectiveZipViaRange(
     return null;
   }
 
-  // Helper that fetches a range preferring the verified Range-capable proxy, with backup fallback
-  const fetchRangeReliable = async (start: number, end: number): Promise<Uint8Array | null> => {
-    const primary = await fetchProxyByteRange(workingCandidate!, start, end, signal);
-    if (primary.status === 206 && primary.bytes) return primary.bytes;
-    for (let i = 0; i < candidates.length; i++) {
-      const cand = candidates[i];
-      if (cand.id === workingCandidate!.id) continue;
-      const alt = await fetchProxyByteRange(cand, start, end, signal);
-      if (alt.status === 206 && alt.bytes) {
-        workingCandidate = cand;
-        return alt.bytes;
-      }
-    }
-    return null;
-  };
-
-  // 2) Slice Central Directory from tailBytes if already covered, else fetch via Range
   let cdBytes: Uint8Array | null = null;
   if (eocd.cdOffset >= tailStart) {
     const rel = eocd.cdOffset - tailStart;
@@ -1151,11 +906,15 @@ async function tryDownloadSelectiveZipViaRange(
     }
   }
   if (!cdBytes) {
-    cdBytes = await fetchRangeReliable(eocd.cdOffset, eocd.cdOffset + eocd.cdSize - 1);
+    cdBytes = await fetchProxyByteRange(
+      proxiedUrl,
+      eocd.cdOffset,
+      eocd.cdOffset + eocd.cdSize - 1,
+      signal
+    );
   }
   if (!cdBytes) return null;
 
-  // 3) Parse Central Directory & keep only playable ZX Spectrum / nested-archive entries
   const allEntries = parseZipCentralDirectory(cdBytes, eocd.cdOffset);
   if (!allEntries) return null;
 
@@ -1168,21 +927,16 @@ async function tryDownloadSelectiveZipViaRange(
     keptTotalSpanBytes += Math.max(0, entry.lfhEndExclusive - entry.lfhOffset);
   }
 
-  // If ZIP contains zero playable entries, emit a 22-byte empty ZIP immediately
-  // instead of wasting bandwidth on unrelated PC binaries/media.
   if (keptEntries.length === 0) {
     const emptyEocd = new Uint8Array(22);
     new DataView(emptyEocd.buffer).setUint32(0, 0x06054b50, true);
-    rememberPreferredProxy(workingCandidate.index, workingCandidate.id);
     return emptyEocd;
   }
 
-  // If kept entries already make up >80% of the archive, a full sequential stream is cheaper
   if (keptTotalSpanBytes > totalBytes * 0.8) {
     return null;
   }
 
-  // 4) Download only the kept spans via coalesced Range requests
   const spans = coalesceZipEntrySpans(keptEntries);
   const localChunks: Uint8Array[] = [];
   const newOffsets: number[] = [];
@@ -1191,7 +945,7 @@ async function tryDownloadSelectiveZipViaRange(
 
   for (let sIdx = 0; sIdx < spans.length; sIdx++) {
     const span = spans[sIdx];
-    const spanBytes = await fetchRangeReliable(span.start, span.end);
+    const spanBytes = await fetchProxyByteRange(proxiedUrl, span.start, span.end, signal);
     if (!spanBytes) return null;
 
     for (let eIdx = 0; eIdx < span.entries.length; eIdx++) {
@@ -1206,7 +960,6 @@ async function tryDownloadSelectiveZipViaRange(
       const localRecordLen = 30 + lfhNameLen + lfhExtraLen + entry.compSize;
       if (rel + localRecordLen > spanBytes.byteLength) return null;
 
-      // Copy local record so we can normalize Data Descriptor bits cleanly if needed
       const localRecord = spanBytes.slice(rel, rel + localRecordLen);
       if ((entry.flags & 0x0008) !== 0) {
         const recDv = new DataView(localRecord.buffer, localRecord.byteOffset, 30);
@@ -1223,7 +976,6 @@ async function tryDownloadSelectiveZipViaRange(
     }
   }
 
-  // 5) Reassemble compact valid ZIP containing exclusively the kept Spectrum entries
   const out = new Uint8Array(totalLocalBytes + totalCdBytes + 22);
   let writePos = 0;
   for (let i = 0; i < localChunks.length; i++) {
@@ -1257,253 +1009,98 @@ async function tryDownloadSelectiveZipViaRange(
   eocdDv.setUint32(16, cdOutStart, true);
   eocdDv.setUint16(20, 0, true);
 
-  rememberPreferredProxy(workingCandidate.index, workingCandidate.id);
   return out;
 }
 
-interface HedgeWaveResult {
-  bytes: Uint8Array | null;
-  lastStatus: number;
-  fallbackToFullStream?: boolean;
-}
-
-/**
- * Races external CORS proxies with staggered hedging:
- * - starts the healthiest proxy first (zero redundant bandwidth when responsive)
- * - aborts competing idle/slower full-GET streams once one proxy begins streaming valid bytes
- * - uses header + per-chunk stall watchdog so multi-megabyte files never fail mid-transfer
- * - switches large (>4MB) ZIP files to HTTP Range selective entry retrieval when supported
- */
-async function downloadViaHedgedProxyWave(
-  targetUrl: string,
-  ignoreCooldowns: boolean,
-  skipSelectiveZip: boolean,
+async function fetchFileOnceViaProxy(
+  proxiedUrl: string,
+  detectLargeZip: boolean,
   signal?: AbortSignal
-): Promise<HedgeWaveResult> {
-  const rawCandidates = buildExternalProxyDownloadCandidates(targetUrl, preferredExternalProxyIndex);
-  const queue = selectOrderedProxyCandidates(rawCandidates, Date.now(), ignoreCooldowns);
-  if (queue.length === 0) {
-    return { bytes: null, lastStatus: 0 };
+): Promise<{ bytes: Uint8Array | null; status: number; largeZipTotalBytes?: number }> {
+  const ctrl = new AbortController();
+  const onParentAbort = () => ctrl.abort(signal?.reason);
+  if (signal) {
+    if (signal.aborted) throw new DOMException('Aborted', 'AbortError');
+    signal.addEventListener('abort', onParentAbort, { once: true });
   }
+  const headerTimer = globalThis.setTimeout(
+    () => ctrl.abort(new Error('proxy header timeout')),
+    PROXY_HEADER_TIMEOUT_MS
+  );
 
-  return new Promise<HedgeWaveResult>((resolve, reject) => {
-    let nextQueueIdx = 0;
-    let inFlight = 0;
-    let settled = false;
-    let lastStatus = 0;
-    let selectiveZipAttempted = skipSelectiveZip;
-    let activeStreamWinner: AbortController | null = null;
-    let hedgeTimer: ReturnType<typeof setTimeout> | null = null;
-    const activeControllers = new Set<AbortController>();
+  try {
+    const res = await fetch(proxiedUrl, {
+      signal: ctrl.signal,
+      referrerPolicy: 'no-referrer',
+      credentials: 'omit',
+    });
+    globalThis.clearTimeout(headerTimer);
 
-    const clearHedgeTimer = () => {
-      if (hedgeTimer !== null) {
-        globalThis.clearTimeout(hedgeTimer);
-        hedgeTimer = null;
+    if (!res.ok) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // Ignore
       }
-    };
-
-    const cleanupAll = () => {
-      clearHedgeTimer();
-      if (signal) {
-        signal.removeEventListener('abort', onParentAbort);
-      }
-      for (const ctrl of activeControllers) {
-        ctrl.abort();
-      }
-      activeControllers.clear();
-    };
-
-    const onParentAbort = () => {
-      if (settled) return;
-      settled = true;
-      cleanupAll();
-      reject(new DOMException('Aborted', 'AbortError'));
-    };
-
-    if (signal) {
-      if (signal.aborted) {
-        reject(new DOMException('Aborted', 'AbortError'));
-        return;
-      }
-      signal.addEventListener('abort', onParentAbort, { once: true });
+      return { bytes: null, status: res.status };
     }
 
-    const scheduleHedge = () => {
-      clearHedgeTimer();
-      if (
-        settled ||
-        activeStreamWinner !== null ||
-        nextQueueIdx >= queue.length ||
-        inFlight >= MAX_CONCURRENT_HEDGES
-      ) {
-        return;
+    const ct = res.headers.get('content-type');
+    if (
+      ct &&
+      (ct.toLowerCase().includes('text/html') ||
+        ct.toLowerCase().includes('application/xhtml') ||
+        ct.toLowerCase().includes('application/json'))
+    ) {
+      try {
+        await res.body?.cancel();
+      } catch {
+        // Ignore
       }
-      hedgeTimer = globalThis.setTimeout(() => {
-        hedgeTimer = null;
-        if (
-          !settled &&
-          activeStreamWinner === null &&
-          nextQueueIdx < queue.length &&
-          inFlight < MAX_CONCURRENT_HEDGES
-        ) {
-          launchNext();
-        }
-      }, HEDGE_STAGGER_MS);
-    };
+      return { bytes: null, status: 502 };
+    }
 
-    const checkExhausted = () => {
-      if (!settled && inFlight === 0 && nextQueueIdx >= queue.length) {
-        settled = true;
-        cleanupAll();
-        resolve({ bytes: null, lastStatus });
-      }
-    };
+    const bytes = await readResponseStreamWithWatchdog(res, ctrl, ct, {
+      stallTimeoutMs: STREAM_STALL_TIMEOUT_MS,
+      detectLargeZip,
+    });
+    return { bytes, status: 200 };
+  } catch (err) {
+    if (signal?.aborted) throw err;
+    if (err instanceof LargeZipRangeSwitchSignal) {
+      return { bytes: null, status: 200, largeZipTotalBytes: err.totalBytes };
+    }
+    return { bytes: null, status: 0 };
+  } finally {
+    globalThis.clearTimeout(headerTimer);
+    if (signal) signal.removeEventListener('abort', onParentAbort);
+  }
+}
 
-    const claimStreamWinner = (winnerCtrl: AbortController) => {
-      if (settled || activeStreamWinner !== null) return;
-      activeStreamWinner = winnerCtrl;
-      clearHedgeTimer();
-      for (const other of activeControllers) {
-        if (other !== winnerCtrl) {
-          other.abort();
-        }
-      }
-    };
+async function downloadFileViaProxy(
+  targetUrl: string,
+  signal?: AbortSignal
+): Promise<{ bytes: Uint8Array | null; status: number }> {
+  const proxiedUrl = buildZxArtProxyUrl(targetUrl);
+  const first = await fetchFileOnceViaProxy(proxiedUrl, true, signal);
+  if (first.bytes) {
+    return { bytes: first.bytes, status: 200 };
+  }
 
-    const launchNext = () => {
-      if (settled || nextQueueIdx >= queue.length) return;
-      const candidate = queue[nextQueueIdx++];
-      inFlight++;
+  if (first.largeZipTotalBytes !== undefined) {
+    const compactZip = await tryDownloadSelectiveZipViaRange(
+      first.largeZipTotalBytes,
+      proxiedUrl,
+      signal
+    );
+    if (compactZip) {
+      return { bytes: compactZip, status: 200 };
+    }
+    const full = await fetchFileOnceViaProxy(proxiedUrl, false, signal);
+    return { bytes: full.bytes, status: full.status };
+  }
 
-      const ctrl = new AbortController();
-      activeControllers.add(ctrl);
-      let headerTimeoutId: ReturnType<typeof setTimeout> | null = globalThis.setTimeout(
-        () => ctrl.abort(new Error('header timeout')),
-        EXTERNAL_PROXY_HEADER_TIMEOUT_MS
-      );
-
-      scheduleHedge();
-
-      (async () => {
-        try {
-          const res = await fetch(candidate.url, {
-            signal: ctrl.signal,
-            referrerPolicy: 'no-referrer',
-            credentials: 'omit',
-          });
-          if (headerTimeoutId !== null) {
-            globalThis.clearTimeout(headerTimeoutId);
-            headerTimeoutId = null;
-          }
-
-          if (!res.ok) {
-            lastStatus = res.status;
-            markProxyCooldown(candidate.id, res.status);
-            return;
-          }
-
-          const ct = res.headers.get('content-type');
-          if (
-            ct &&
-            (ct.toLowerCase().includes('text/html') ||
-              ct.toLowerCase().includes('application/xhtml') ||
-              ct.toLowerCase().includes('application/json'))
-          ) {
-            try {
-              await res.body?.cancel();
-            } catch {
-              // Ignore
-            }
-            markProxyCooldown(candidate.id, 502);
-            return;
-          }
-
-          const buf = await readResponseStreamWithWatchdog(res, ctrl, ct, {
-            stallTimeoutMs: STREAM_STALL_TIMEOUT_MS,
-            detectLargeZip: !selectiveZipAttempted,
-            onValidFirstChunk: () => claimStreamWinner(ctrl),
-          });
-
-          if (!settled) {
-            settled = true;
-            rememberPreferredProxy(candidate.index, candidate.id);
-            cleanupAll();
-            resolve({ bytes: buf, lastStatus: 200 });
-          }
-        } catch (err) {
-          if (err instanceof LargeZipRangeSwitchSignal && !selectiveZipAttempted && !settled) {
-            selectiveZipAttempted = true;
-            settled = true;
-            cleanupAll();
-            try {
-              const rangeCandidates = [
-                candidate,
-                ...queue.filter((item) => item.id !== candidate.id),
-              ];
-              const compactZip = await tryDownloadSelectiveZipViaRange(
-                err.totalBytes,
-                rangeCandidates,
-                signal
-              );
-              if (compactZip) {
-                resolve({ bytes: compactZip, lastStatus: 200 });
-              } else {
-                resolve({ bytes: null, lastStatus: 0, fallbackToFullStream: true });
-              }
-            } catch (rangeErr) {
-              if (signal?.aborted) {
-                reject(rangeErr);
-              } else {
-                resolve({ bytes: null, lastStatus: 0, fallbackToFullStream: true });
-              }
-            }
-            return;
-          }
-
-          if (err instanceof HtmlOrJsonProxyError) {
-            if (!settled && !signal?.aborted) {
-              markProxyCooldown(candidate.id, 502);
-            }
-            return;
-          }
-
-          if (!settled && !signal?.aborted && !ctrl.signal.aborted) {
-            markProxyCooldown(candidate.id, 0);
-          } else if (
-            !settled &&
-            !signal?.aborted &&
-            ctrl.signal.aborted &&
-            activeStreamWinner === ctrl
-          ) {
-            // Stream stalled mid-transfer after winning -> cool down & let backup try
-            markProxyCooldown(candidate.id, 0);
-          }
-        } finally {
-          if (headerTimeoutId !== null) {
-            globalThis.clearTimeout(headerTimeoutId);
-            headerTimeoutId = null;
-          }
-          if (activeStreamWinner === ctrl) {
-            activeStreamWinner = null;
-          }
-          activeControllers.delete(ctrl);
-          inFlight--;
-          if (!settled) {
-            if (nextQueueIdx < queue.length && inFlight === 0) {
-              launchNext();
-            } else if (nextQueueIdx < queue.length && activeStreamWinner === null) {
-              scheduleHedge();
-            } else {
-              checkExhausted();
-            }
-          }
-        }
-      })();
-    };
-
-    launchNext();
-  });
+  return { bytes: null, status: first.status };
 }
 
 export async function downloadZxArtFileSmart(
@@ -1514,48 +1111,36 @@ export async function downloadZxArtFileSmart(
     throw new Error('Недопустимый URL файла ZX-Art');
   }
 
-  hydrateProxyStateOnce();
-
   const cached = DOWNLOADED_FILE_CACHE.get(fileUrl);
   if (cached) {
-    // Refresh LRU order
     DOWNLOADED_FILE_CACHE.delete(fileUrl);
     DOWNLOADED_FILE_CACHE.set(fileUrl, cached);
     return cached;
   }
 
   const normalizedUrl = normalizeZxArtDownloadUrl(fileUrl);
-
-  // Download strictly via external CORS proxies (identical on AI Studio and static sites)
-  let wave1 = await downloadViaHedgedProxyWave(normalizedUrl, false, false, signal);
-  if (wave1.fallbackToFullStream) {
-    wave1 = await downloadViaHedgedProxyWave(normalizedUrl, false, true, signal);
-  }
-  if (wave1.bytes) {
-    cacheDownloadedFile(fileUrl, wave1.bytes);
-    return wave1.bytes;
+  const primary = await downloadFileViaProxy(normalizedUrl, signal);
+  if (primary.bytes) {
+    cacheDownloadedFile(fileUrl, primary.bytes);
+    return primary.bytes;
   }
 
-  // Brief backoff before Wave 2 (tries canonical id:<id>/ URL if filename has special chars, or retries all proxies)
-  await sleepAbortable(350, signal);
   const canonicalUrl = buildCanonicalZxArtDownloadUrl(normalizedUrl);
-  const targetWave2 = canonicalUrl ?? normalizedUrl;
-  let wave2 = await downloadViaHedgedProxyWave(targetWave2, true, false, signal);
-  if (wave2.fallbackToFullStream) {
-    wave2 = await downloadViaHedgedProxyWave(targetWave2, true, true, signal);
-  }
-  if (wave2.bytes) {
-    cacheDownloadedFile(fileUrl, wave2.bytes);
-    return wave2.bytes;
+  const fallbackTarget = canonicalUrl ?? normalizedUrl;
+  await sleepAbortable(250, signal);
+  const retry = await downloadFileViaProxy(fallbackTarget, signal);
+  if (retry.bytes) {
+    cacheDownloadedFile(fileUrl, retry.bytes);
+    return retry.bytes;
   }
 
-  const finalStatus = wave2.lastStatus || wave1.lastStatus;
+  const finalStatus = retry.status || primary.status;
   if (finalStatus === 429) {
     throw new Error(
-      'Бесплатные публичные CORS-прокси временно ограничили частоту запросов (HTTP 429). Нажмите «Скачать» или попробуйте через минуту.'
+      'Сервер zxart.ee или прокси временно ограничил частоту запросов (HTTP 429). Попробуйте через минуту или нажмите «Скачать».'
     );
   }
   throw new Error(
-    'Не удалось скачать файл через внешние CORS-прокси. Вы можете нажать «Скачать» для прямой загрузки и открыть файл с диска.'
+    `Не удалось загрузить файл с zxart.ee через прокси${finalStatus ? ` (HTTP ${finalStatus})` : ''}. Вы можете нажать «Скачать» и открыть файл с диска.`
   );
 }

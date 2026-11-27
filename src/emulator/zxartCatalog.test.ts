@@ -4,8 +4,14 @@ import {
   addZxArtSearchHistory,
   createTouchKeyboardViewportState,
   evaluateTouchKeyboardResize,
+  isAllowedZxArtDownloadUrl,
   shouldCommitHistoryOnSearchBlur,
 } from './zxartCatalog';
+import {
+  buildZxArtProxyUrl,
+  downloadZxArtFileSmart,
+  resetProxyDiscoveryForTests,
+} from './zxartDirectApi';
 
 test('addZxArtSearchHistory deduplicates case-insensitively and returns same reference when already first', () => {
   const first = addZxArtSearchHistory([], 'Dizzy');
@@ -150,4 +156,76 @@ test('shouldCommitHistoryOnSearchBlur commits ONLY for real touch keyboard dismi
     }),
     false
   );
+});
+
+test('isAllowedZxArtDownloadUrl accepts only HTTPS zxart.ee release paths and buildZxArtProxyUrl targets rzxe-proxy', () => {
+  assert.equal(
+    isAllowedZxArtDownloadUrl('https://zxart.ee/releasefile/id:325412/ValleyOfRains.tap.zip'),
+    true
+  );
+  assert.equal(isAllowedZxArtDownloadUrl('https://zxart.ee/release/id:325412/'), true);
+  assert.equal(isAllowedZxArtDownloadUrl('http://zxart.ee/releasefile/id:325412/file.tap'), false);
+  assert.equal(isAllowedZxArtDownloadUrl('https://evil.example/releasefile/id:1/file.tap'), false);
+  assert.equal(isAllowedZxArtDownloadUrl('https://zxart.ee/api/something'), false);
+
+  assert.equal(
+    buildZxArtProxyUrl('https://zxart.ee/releasefile/id:10/My Game.tap'),
+    'https://rzxe-proxy.vercel.app/?url=https%3A%2F%2Fzxart.ee%2Freleasefile%2Fid%3A10%2FMy%2520Game.tap'
+  );
+  assert.equal(
+    buildZxArtProxyUrl('https://zxart.ee/api/export:zxProd/limit:10/'),
+    'https://rzxe-proxy.vercel.app/?url=https%3A%2F%2Fzxart.ee%2Fapi%2Fexport%3AzxProd%2Flimit%3A10%2F'
+  );
+});
+
+test('downloadZxArtFileSmart uses strictly rzxe-proxy.vercel.app and retries canonical ID URL on failure', async () => {
+  const origFetch = globalThis.fetch;
+  const calls: string[] = [];
+
+  resetProxyDiscoveryForTests();
+
+  try {
+    globalThis.fetch = (async (input: RequestInfo | URL) => {
+      const url = String(input);
+      calls.push(url);
+      if (!url.startsWith('https://rzxe-proxy.vercel.app/?url=')) {
+        throw new Error(`Unexpected non-rzxe-proxy URL: ${url}`);
+      }
+      if (url.includes('Bad%2520Name.tap')) {
+        return new Response('{"error":"Not found"}', {
+          status: 404,
+          headers: { 'content-type': 'application/json' },
+        });
+      }
+      return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0x01, 0x02]), {
+        status: 200,
+        headers: { 'content-type': 'application/zip' },
+      });
+    }) as typeof fetch;
+
+    const okBytes = await downloadZxArtFileSmart(
+      'https://zxart.ee/releasefile/id:99001/Test.zip'
+    );
+    assert.deepEqual(Array.from(okBytes), [0x50, 0x4b, 0x03, 0x04, 0x01, 0x02]);
+    assert.equal(calls.length, 1);
+    assert.equal(
+      calls[0],
+      'https://rzxe-proxy.vercel.app/?url=https%3A%2F%2Fzxart.ee%2Freleasefile%2Fid%3A99001%2FTest.zip'
+    );
+
+    // Canonical id:<id>/ fallback when full filename URL fails
+    calls.length = 0;
+    const canonBytes = await downloadZxArtFileSmart(
+      'https://zxart.ee/releasefile/id:99002/Bad Name.tap'
+    );
+    assert.deepEqual(Array.from(canonBytes), [0x50, 0x4b, 0x03, 0x04, 0x01, 0x02]);
+    assert.equal(calls.length, 2);
+    assert.equal(
+      calls[1],
+      'https://rzxe-proxy.vercel.app/?url=https%3A%2F%2Fzxart.ee%2Freleasefile%2Fid%3A99002%2F'
+    );
+  } finally {
+    resetProxyDiscoveryForTests();
+    globalThis.fetch = origFetch;
+  }
 });
